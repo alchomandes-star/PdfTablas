@@ -1,0 +1,2958 @@
+package com.example.pdftablas
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.provider.MediaStore
+import android.text.Editable
+import android.text.InputType
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.util.TypedValue
+import android.util.Log
+import android.view.Gravity
+import android.view.ContextThemeWrapper
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import androidx.core.view.doOnPreDraw
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
+import java.io.IOException
+import java.io.File
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.Normalizer
+import java.util.ArrayDeque
+import java.util.Locale
+import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private val OCR_ST_PATTERN = Regex("(?<![\\p{L}\\p{N}_])ST[\\p{L}\\p{N}_-]*", RegexOption.IGNORE_CASE)
+private const val FOCUSED_FIRST_COLUMN_MIN_WIDTH_DP = 96
+private const val TABLET_FOCUSED_ZOOM = 0.9f
+private val WMS_DOWNLOAD_NAME = Regex(
+    "^ListaEmpaque_[A-Za-z0-9_-]+_\\d{8}_\\d{6}\\.(pdf|csv)$",
+    RegexOption.IGNORE_CASE,
+)
+private val SEARCH_COLUMN_OPTIONS = HEADERS.toMutableList().apply {
+    add(indexOf("Nro Cajas") + 1, "Faltantes")
+}
+private data class VerticalAnchor(
+    val table: PdfTable,
+    val row: Int,
+    val fraction: Float,
+    val viewportY: Float,
+)
+
+private class LockableHorizontalScrollView(context: Context) : HorizontalScrollView(context) {
+    var horizontalScrollLocked = false
+    var onViewportWidthChanged: (() -> Unit)? = null
+
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        if (width > 0 && width != oldWidth &&
+            (oldWidth > 0 || resources.configuration.smallestScreenWidthDp >= 600)) {
+            post { onViewportWidthChanged?.invoke() }
+        }
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
+        if (horizontalScrollLocked) false else super.onInterceptTouchEvent(event)
+
+    override fun onTouchEvent(event: MotionEvent): Boolean =
+        if (horizontalScrollLocked) false else super.onTouchEvent(event)
+}
+class MainActivity : Activity() {
+    internal var darkTheme = false
+        private set
+    internal fun themed(light: Int, dark: Int): Int = if (darkTheme) dark else light
+    internal val themeTextColor: Int get() = themed(Color.rgb(34, 45, 59), Color.rgb(232, 236, 243))
+    internal val themeIconColor: Int get() = themed(Color.rgb(45, 55, 72), Color.rgb(232, 236, 243))
+    internal val themeMutedColor: Int get() = themed(Color.rgb(78, 94, 112), Color.rgb(180, 193, 209))
+    internal val themeBackgroundColor: Int get() = themed(Color.rgb(245, 247, 250), Color.rgb(20, 25, 33))
+    internal val themeSurfaceColor: Int get() = themed(Color.WHITE, Color.rgb(36, 44, 55))
+    internal val themeBorderColor: Int get() = themed(BORDER, Color.rgb(70, 81, 96))
+    private val tables = mutableListOf<PdfTable>()
+    private var selectedIndex = -1
+    private var query = ""
+    private var onlyMatches = false
+    private var onlyUnmarked = false
+    private var onlyMarked = false
+    private var onlyShortages = false
+    private var syncingShortageFilter = false
+    private var syncingMarkFilters = false
+    private val cartonBoxFilters = mutableSetOf<CartonBoxBand>()
+    private val cartonBoxFilterButtons = mutableMapOf<CartonBoxBand, Button>()
+    private var sortedRows: List<Int> = emptyList()
+    private var sortedColumn: Int
+        get() = current?.sortedColumn ?: -1
+        set(value) { current?.sortedColumn = value }
+    private var sortDescending: Boolean
+        get() = current?.sortDescending ?: false
+        set(value) { current?.sortDescending = value }
+    private var matches = listOf<CellRef>()
+    private var matchIndex = 0
+    private var evaluatedQuery = ""
+    private var searchColumns: Set<String>? = null
+    private var suppressSearchUpdates = false
+    private val searchHandler = Handler(Looper.getMainLooper())
+    private var pendingSearchUpdate: Runnable? = null
+    private var zoom = 1f
+    private var tableColumnsFixed: Boolean
+        get() = current?.columnsFixed ?: false
+        set(value) { current?.columnsFixed = value }
+    private val sumCells = mutableSetOf<CellRef>()
+    private var sumSelectionActive = false
+
+    private lateinit var root: LinearLayout
+    private lateinit var screen: FrameLayout
+    private var oracleView: OracleWmsView? = null
+    private var oracleVisible = false
+    private var oracleRunningSearch: OracleWmsView.RunningSearch? = null
+    private var oracleSearchGeneration = 0
+    private var deletingWmsDownloads = false
+    private var imageScanGeneration = 0
+    private var pendingBarcodeImageFormat: OracleWmsView.DocumentType? = null
+    private var pendingTextPhotoName: String? = null
+    private var textCropDialog: AlertDialog? = null
+    private var scrollRestoreGeneration = 0
+    private var verticalAnchorGeneration = 0
+    private var pendingScrollRestore: PdfTable? = null
+    private var tableStatus = ""
+    private lateinit var zoomLabel: TextView
+    private lateinit var status: TextView
+    private lateinit var oracleCancelButton: Button
+    private lateinit var statusGroup: LinearLayout
+    private lateinit var matchCounter: TextView
+    private lateinit var searchSettingsButton: ImageButton
+    private lateinit var zoomDetector: ScaleGestureDetector
+    private lateinit var tableTabsScroll: HorizontalScrollView
+    private lateinit var tableTabs: LinearLayout
+    private lateinit var searchInput: EditText
+    private lateinit var onlyMatchesCheck: CheckBox
+    private lateinit var onlyUnmarkedCheck: CheckBox
+    private lateinit var onlyMarkedCheck: CheckBox
+    private lateinit var onlyShortagesCheck: CheckBox
+    private lateinit var tableContainer: LinearLayout
+    private lateinit var tableScroll: ScrollView
+    private lateinit var tableHorizontal: LockableHorizontalScrollView
+    private lateinit var emptyState: TextView
+    private lateinit var fullButton: Button
+    private lateinit var adjustButton: Button
+    private lateinit var shortagesButton: Button
+    private lateinit var sumButton: Button
+    private lateinit var cancelSumButton: Button
+    private lateinit var filterIndicator: ImageView
+
+    private val current: PdfTable?
+        get() = tables.getOrNull(selectedIndex)
+
+    private val appPreferences by lazy { AppPreferences(this) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        darkTheme = appPreferences.darkTheme
+        applyActivityTheme()
+        super.onCreate(savedInstanceState)
+        applySystemColors()
+        searchColumns = appPreferences.searchColumns
+        pendingBarcodeImageFormat = OracleWmsView.DocumentType.values().firstOrNull {
+            it.name == savedInstanceState?.getString(STATE_BARCODE_IMAGE_FORMAT)
+        }
+        pendingTextPhotoName = savedInstanceState?.getString(STATE_TEXT_PHOTO_NAME)
+        PDFBoxResourceLoader.init(applicationContext)
+        buildUi()
+        zoomDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                setZoom(zoom * detector.scaleFactor)
+                return true
+            }
+        })
+        refresh()
+        if (savedInstanceState == null) openIncomingPdf(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        pendingBarcodeImageFormat?.let { outState.putString(STATE_BARCODE_IMAGE_FORMAT, it.name) }
+        pendingTextPhotoName?.let { outState.putString(STATE_TEXT_PHOTO_NAME, it) }
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openIncomingPdf(intent)
+    }
+
+    override fun onDestroy() {
+        imageScanGeneration++
+        textCropDialog?.dismiss()
+        cancelPendingSearchUpdate()
+        oracleView?.destroy()
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (oracleVisible) hideOracle()
+        else if (sumCells.isNotEmpty() || sumSelectionActive) clearSumSelection()
+        else super.onBackPressed()
+    }
+
+    private fun oracle(): OracleWmsView {
+        oracleView?.let { return it }
+        return OracleWmsView(
+            host = this,
+            showOracle = { showOracle() },
+            hideOracle = { hideOracle() },
+            reportStatus = { message ->
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            },
+            onRunningChanged = { search ->
+                oracleRunningSearch = search
+                updateTableStatus()
+            },
+            onNewSearch = { oracleSearchGeneration++ },
+            openDocument = { uri, lpn ->
+                val generation = oracleSearchGeneration
+                parsePdfs(listOf(uri), lpn) { generation == oracleSearchGeneration }
+            },
+        ).also {
+            oracleView = it
+            it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            screen.addView(it, 0, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+        }
+    }
+
+    private fun showOracle() {
+        val view = oracle()
+        if (view.isBusy && !view.needsLogin) {
+            Toast.makeText(this, "Ya hay una búsqueda de Oracle en curso.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        oracleVisible = true
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.bringToFront()
+    }
+
+    private fun hideOracle() {
+        oracleVisible = false
+        oracleView?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        root.bringToFront()
+    }
+
+    private fun applyActivityTheme() {
+        val style = if (darkTheme) android.R.style.Theme_Material_NoActionBar
+        else android.R.style.Theme_Material_Light_NoActionBar
+        setTheme(style)
+        theme.setTo(ContextThemeWrapper(applicationContext, style).theme)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemColors() {
+        val attributes = theme.obtainStyledAttributes(intArrayOf(
+            android.R.attr.statusBarColor,
+            android.R.attr.navigationBarColor,
+            android.R.attr.windowLightStatusBar,
+        ))
+        try {
+            window.statusBarColor = attributes.getColor(0, Color.BLACK)
+            window.navigationBarColor = attributes.getColor(1, Color.BLACK)
+            val flags = window.decorView.systemUiVisibility
+            window.decorView.systemUiVisibility = if (attributes.getBoolean(2, false)) {
+                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            } else {
+                flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            }
+        } finally {
+            attributes.recycle()
+        }
+    }
+
+    private fun toggleTheme() {
+        saveCurrentScrollPosition()
+        val previousScrollX = tableHorizontal.scrollX
+        val previousOracle = oracleView
+        (previousOracle?.parent as? ViewGroup)?.removeView(previousOracle)
+        darkTheme = !darkTheme
+        appPreferences.darkTheme = darkTheme
+        applyActivityTheme()
+        applySystemColors()
+        cartonBoxFilterButtons.clear()
+        buildUi()
+        previousOracle?.let {
+            screen.addView(it, 0, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+            it.applyTheme()
+        }
+        if (oracleVisible) {
+            root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            previousOracle?.bringToFront()
+        }
+        zoomLabel.text = "${(zoom * 100).roundToInt()}%"
+        refreshBoxColorFilterButtons()
+        updateSumButtons()
+        refreshTableColumnsState()
+        refresh(restoreVerticalPosition = true)
+        if (!tableColumnsFixed) tableHorizontal.post { tableHorizontal.scrollTo(previousScrollX, 0) }
+        updateTableStatus()
+    }
+
+    private fun setTableStatus(message: String) {
+        tableStatus = message
+        updateTableStatus()
+    }
+
+    private fun updateTableStatus() {
+        if (::status.isInitialized) {
+            val search = oracleRunningSearch
+            status.text = search?.let {
+                val format = when (it.format) {
+                    OracleWmsView.DocumentType.CSV -> "Excel"
+                    OracleWmsView.DocumentType.PDF -> "PDF"
+                }
+                val prefix = "$format: "
+                SpannableString(prefix + it.lpn).apply {
+                    if (it.lpn.startsWith("ST", ignoreCase = true)) {
+                        var index = 2
+                        var pair = 0
+                        while (index < it.lpn.length && it.lpn[index] in '0'..'9') {
+                            val start = index
+                            while (index < it.lpn.length && index - start < 2 &&
+                                it.lpn[index] in '0'..'9'
+                            ) {
+                                index++
+                            }
+                            setSpan(
+                                ForegroundColorSpan(
+                                    if (pair % 2 == 0) themed(Color.rgb(190, 35, 35), Color.rgb(255, 130, 130))
+                                    else themed(Color.rgb(25, 82, 175), Color.rgb(140, 190, 255)),
+                                ),
+                                prefix.length + start,
+                                prefix.length + index,
+                                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                            )
+                            pair++
+                        }
+                    }
+                }
+            } ?: tableStatus
+            val downloadIcon = if (search != null) {
+                getDrawable(android.R.drawable.stat_sys_download)?.mutate()?.apply {
+                    setTint(themeMutedColor)
+                    setBounds(0, 0, dp(14), dp(14))
+                }
+            } else null
+            status.setCompoundDrawables(downloadIcon, null, null, null)
+            status.compoundDrawablePadding = if (downloadIcon != null) dp(3) else 0
+            status.contentDescription = search?.let {
+                val format = when (it.format) {
+                    OracleWmsView.DocumentType.CSV -> "Excel"
+                    OracleWmsView.DocumentType.PDF -> "PDF"
+                }
+                "Descargando $format: ${it.lpn}"
+            }
+        }
+        if (::oracleCancelButton.isInitialized) {
+            oracleCancelButton.visibility = if (oracleRunningSearch != null) View.VISIBLE else View.GONE
+        }
+        updateStatusWidth()
+    }
+
+    private fun updateStatusWidth() {
+        if (::status.isInitialized && ::statusGroup.isInitialized && statusGroup.width > 0) {
+            val cancelWidth = if (oracleRunningSearch != null) dp(36) else 0
+            status.maxWidth = (statusGroup.width - cancelWidth).coerceAtLeast(0)
+        }
+    }
+
+    private fun openIncomingPdf(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_VIEW) return
+        val uri = incoming.data ?: return
+        parsePdfs(listOf(uri))
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (::zoomDetector.isInitialized) zoomDetector.onTouchEvent(event)
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun buildUi() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setBackgroundColor(themeBackgroundColor)
+        }
+        screen = FrameLayout(this)
+        screen.addView(root, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        setContentView(screen)
+
+        val topBar = row()
+        topBar.addView(compactButton("Oracle WMS") { showOracle() }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36),
+        ))
+        topBar.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_camera_scan)
+            setColorFilter(themeIconColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Escanear LPN para Oracle WMS"
+            setOnClickListener { startBarcodeCameraSearch() }
+        }, LinearLayout.LayoutParams(dp(40), dp(36)))
+        topBar.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_gallery_scan)
+            setColorFilter(themeIconColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Buscar LPN desde una imagen"
+            setOnClickListener { startBarcodeGallerySearch() }
+        }, LinearLayout.LayoutParams(dp(40), dp(36)))
+        topBar.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_text_scan)
+            setColorFilter(themeIconColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Buscar LPN desde texto"
+            setOnClickListener { chooseTextImageSource() }
+        }, LinearLayout.LayoutParams(dp(40), dp(36)))
+        if (isTablet) {
+            val wmsInput = EditText(this).apply {
+                hint = "Código LPN"
+                isSingleLine = true
+                textSize = 14f
+                setTextColor(themeIconColor)
+                setHintTextColor(Color.GRAY)
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                setPadding(dp(10), 0, dp(10), 0)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setStroke(dp(1), Color.GRAY)
+                    setColor(Color.TRANSPARENT)
+                }
+            }
+            fun searchTypedLpn() {
+                val value = wmsInput.text.toString().trim().trimEnd(',').trim()
+                if (value.isEmpty()) {
+                    Toast.makeText(this, "Ingresa un LPN.", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                    .hideSoftInputFromWindow(wmsInput.windowToken, 0)
+                chooseLpnFormat { format -> oracle().searchScannedValue(value, format) }
+            }
+            wmsInput.setOnEditorActionListener { _, _, _ -> searchTypedLpn(); true }
+            topBar.addView(wmsInput, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                marginStart = dp(8)
+                marginEnd = dp(4)
+            })
+            topBar.addView(ImageButton(this).apply {
+                setImageResource(android.R.drawable.ic_menu_search)
+                setColorFilter(themeIconColor)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setBackgroundColor(Color.TRANSPARENT)
+                contentDescription = "Buscar LPN en WMS"
+                setOnClickListener { searchTypedLpn() }
+            }, LinearLayout.LayoutParams(dp(44), dp(40)))
+            topBar.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(36)))
+        } else {
+            topBar.addView(View(this), LinearLayout.LayoutParams(0, dp(36), 1f))
+        }
+        topBar.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_theme)
+            setColorFilter(themeIconColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = if (darkTheme) "Activar modo claro" else "Activar modo oscuro"
+            setOnClickListener { toggleTheme() }
+        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        topBar.addView(ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_delete)
+            setColorFilter(themeIconColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Borrar descargas de WMS"
+            setOnClickListener { confirmDeleteWmsDownloads() }
+        }, LinearLayout.LayoutParams(dp(40), dp(36)))
+        topBar.addView(button("Abrir archivo") { openFiles() }.apply {
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(6), 0, dp(6), 0)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(34),
+        ))
+        root.addView(topBar)
+
+        tableTabsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+        }
+        tableTabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tableTabsScroll.addView(tableTabs)
+        root.addView(tableTabsScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(34),
+        ))
+
+        val searchRow = row()
+        searchInput = EditText(this).apply {
+            hint = "Buscar palabras..."
+            isSingleLine = true
+            textSize = 14f
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(10), 0, dp(34), 0)
+            setBackground(background(themeSurfaceColor, themed(Color.rgb(215, 222, 231), themeBorderColor), 10))
+            setText(query)
+            setSelection(text.length)
+            setOnEditorActionListener { _, _, _ ->
+                performSearch()
+                true
+            }
+        }
+        val searchField = FrameLayout(this)
+        searchField.addView(searchInput, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        val clearSearchButton = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
+            setColorFilter(themeMutedColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Borrar búsqueda"
+            visibility = if (searchInput.text.isNotEmpty()) View.VISIBLE else View.GONE
+            setOnClickListener {
+                searchInput.text.clear()
+                cancelPendingSearchUpdate()
+                recalculateMatches()
+                renderTable()
+            }
+        }
+        searchField.addView(clearSearchButton, FrameLayout.LayoutParams(
+            dp(34), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL,
+        ))
+        searchRow.addView(searchField, weighted())
+        searchSettingsButton = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_manage)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { chooseSearchColumns() }
+        }
+        searchRow.addView(searchSettingsButton, LinearLayout.LayoutParams(dp(32), dp(40)))
+        updateSearchSettingsButton()
+        matchCounter = TextView(this).apply {
+            text = "0/0"
+            textSize = 9f
+            gravity = Gravity.CENTER
+            setTextColor(themeMutedColor)
+        }
+        searchRow.addView(matchCounter, LinearLayout.LayoutParams(
+            if (isTablet) dp(56) else dp(36), if (isTablet) dp(32) else dp(40),
+        ).apply { if (isTablet) marginEnd = dp(4) })
+        val navSize = if (isTablet) dp(40) else dp(36)
+        val zoomButtonSize = if (isTablet) dp(40) else dp(38)
+        searchRow.addView(button("↑") { moveMatch(-1) }.apply {
+            contentDescription = "Coincidencia anterior"
+        }, LinearLayout.LayoutParams(navSize, dp(40)))
+        searchRow.addView(button("↓") { moveMatch(1) }.apply {
+            contentDescription = "Coincidencia siguiente"
+        }, LinearLayout.LayoutParams(navSize, dp(40)))
+        searchRow.addView(button("−") { setZoom(zoom - 0.1f) }, LinearLayout.LayoutParams(
+            zoomButtonSize, dp(40),
+        ).apply { marginStart = dp(4) })
+        zoomLabel = TextView(this).apply {
+            text = "100%"
+            textSize = if (isTablet) 11f else 10f
+            gravity = Gravity.CENTER
+            setTextColor(themeMutedColor)
+        }
+        searchRow.addView(zoomLabel, LinearLayout.LayoutParams(dp(42), dp(40)))
+        searchRow.addView(button("+") { setZoom(zoom + 0.1f) }, LinearLayout.LayoutParams(
+            zoomButtonSize, dp(40),
+        ))
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                clearSearchButton.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                if (suppressSearchUpdates) return
+                query = s?.toString()?.trim().orEmpty()
+                matchIndex = 0
+                scheduleSearchUpdate()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+
+        val actions = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+        }
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        onlyMatchesCheck = CheckBox(this).apply {
+            text = "Solo buscados"
+            textSize = 11f
+            setPadding(0, 0, dp(4), 0)
+            isChecked = onlyMatches
+            setOnCheckedChangeListener { _, checked ->
+                onlyMatches = checked
+                renderTable()
+                revealCurrentMatch()
+            }
+        }
+        options.addView(onlyMatchesCheck)
+        onlyUnmarkedCheck = CheckBox(this).apply {
+            text = "No marcados"
+            textSize = 11f
+            setPadding(0, 0, dp(4), 0)
+            isChecked = onlyUnmarked
+            setOnCheckedChangeListener { _, checked ->
+                if (syncingMarkFilters) return@setOnCheckedChangeListener
+                onlyUnmarked = checked
+                if (checked) {
+                    syncingMarkFilters = true
+                    onlyMarkedCheck.isChecked = false
+                    syncingMarkFilters = false
+                    onlyMarked = false
+                }
+                renderTable()
+                revealCurrentMatch()
+            }
+        }
+        options.addView(onlyUnmarkedCheck)
+        onlyShortagesCheck = CheckBox(this).apply {
+            text = "Faltantes"
+            textSize = 11f
+            setPadding(0, 0, dp(4), 0)
+            isChecked = onlyShortages
+            setOnCheckedChangeListener { _, checked ->
+                if (syncingShortageFilter) return@setOnCheckedChangeListener
+                onlyShortages = checked
+                renderTable()
+                revealCurrentMatch()
+            }
+        }
+        options.addView(onlyShortagesCheck)
+        options.addView(compactButton("Marcar halladas") { confirmMatches() })
+        onlyMarkedCheck = CheckBox(this).apply {
+            text = "Marcados"
+            textSize = 11f
+            setPadding(0, 0, dp(4), 0)
+            isChecked = onlyMarked
+            setOnCheckedChangeListener { _, checked ->
+                if (syncingMarkFilters) return@setOnCheckedChangeListener
+                onlyMarked = checked
+                if (checked) {
+                    syncingMarkFilters = true
+                    onlyUnmarkedCheck.isChecked = false
+                    syncingMarkFilters = false
+                    onlyUnmarked = false
+                }
+                renderTable()
+                revealCurrentMatch()
+            }
+        }
+        options.addView(onlyMarkedCheck)
+        options.addView(compactButton("Deshacer") { undo() })
+        options.addView(compactButton("Borrar") { chooseWhatToClear() })
+        options.addView(boxColorFilterButton(CartonBoxBand.GREEN))
+        options.addView(boxColorFilterButton(CartonBoxBand.YELLOW))
+        options.addView(boxColorFilterButton(CartonBoxBand.RED))
+        if (isTablet) groupTabletOptions(options)
+        actions.addView(options)
+        root.addView(actions, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, if (isTablet) dp(52) else dp(36),
+        ))
+
+        status = TextView(this).apply {
+            textSize = 9f
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(themeMutedColor)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        }
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        statusGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateStatusWidth() }
+        }
+        statusGroup.addView(status, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        oracleCancelButton = compactButton("X") {
+            oracleView?.cancelSearch()
+        }.apply {
+            textSize = 12f
+            minimumHeight = 0
+            contentDescription = "Cancelar búsqueda de LPN"
+            visibility = View.GONE
+        }
+        statusGroup.addView(oracleCancelButton, LinearLayout.LayoutParams(dp(36), dp(28)))
+        statusRow.addView(statusGroup, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f,
+        ))
+        filterIndicator = ImageView(this).apply {
+            setImageResource(R.drawable.filter_indicator)
+            contentDescription = "Filtros activos"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                marginEnd = dp(3)
+            }
+        }
+        statusRow.addView(filterIndicator)
+        fullButton = compactButton("Full") { showFullTable() }.apply {
+            textSize = if (isTablet) 13f else 8f
+            minimumHeight = 0
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                if (isTablet) dp(84) else dp(50), if (isTablet) dp(40) else dp(24),
+            ).apply { if (isTablet) marginStart = dp(6) }
+            visibility = View.GONE
+            contentDescription = "Mostrar todas las columnas"
+        }
+        statusRow.addView(fullButton)
+        adjustButton = compactButton("Fijar") { toggleTableColumnsFixed() }.apply {
+            textSize = if (isTablet) 13f else 8f
+            minimumHeight = 0
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                if (isTablet) dp(84) else dp(65), if (isTablet) dp(40) else dp(24),
+            ).apply { if (isTablet) marginStart = dp(6) }
+        }
+        statusRow.addView(adjustButton)
+        shortagesButton = compactButton("Faltantes") { toggleShortagesMode() }.apply {
+            textSize = if (isTablet) 13f else 8f
+            minimumHeight = 0
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                if (isTablet) dp(104) else dp(65), if (isTablet) dp(40) else dp(24),
+            ).apply { if (isTablet) marginStart = dp(6) }
+            visibility = View.GONE
+        }
+        statusRow.addView(shortagesButton)
+        sumButton = compactButton("+") { handleSumButton() }.apply {
+            textSize = 14f
+            minimumHeight = 0
+            contentDescription = "Sumar celdas de Nro Cajas"
+            visibility = View.GONE
+        }
+        statusRow.addView(sumButton, LinearLayout.LayoutParams(dp(36), if (isTablet) dp(40) else dp(28)))
+        cancelSumButton = compactButton("×") { clearSumSelection() }.apply {
+            textSize = 14f
+            minimumHeight = 0
+            contentDescription = "Cancelar selección de suma"
+            visibility = View.GONE
+        }
+        statusRow.addView(cancelSumButton, LinearLayout.LayoutParams(dp(36), if (isTablet) dp(40) else dp(28)))
+        root.addView(statusRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, if (isTablet) dp(46) else dp(28),
+        ))
+
+        tableHorizontal = LockableHorizontalScrollView(this).apply {
+            isFillViewport = true
+            isSmoothScrollingEnabled = true
+            onViewportWidthChanged = { reframeColumns() }
+            setBackground(background(themeSurfaceColor, themed(Color.rgb(218, 225, 233), themeBorderColor), 12))
+        }
+        tableScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(tableHorizontal)
+        }
+        tableContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        tableHorizontal.addView(tableContainer)
+        root.addView(tableScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ).apply { topMargin = dp(2) })
+
+        emptyState = TextView(this).apply {
+            text = "Abre uno o varios archivos PDF, CSV o Excel para empezar."
+            textSize = 14f
+            setTextColor(themed(Color.rgb(100, 115, 135), themeMutedColor))
+            gravity = Gravity.CENTER
+        }
+        root.addView(emptyState, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
+        root.addView(searchRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(42),
+        ))
+    }
+
+    private fun groupTabletOptions(options: LinearLayout) {
+        val checks = listOf(onlyMatchesCheck, onlyUnmarkedCheck, onlyShortagesCheck, onlyMarkedCheck)
+        val colors = BAND_ORDER.mapNotNull { cartonBoxFilterButtons[it] }
+        val children = (0 until options.childCount).map { options.getChildAt(it) }
+        val others = children.filter { it !in checks && it !in colors }
+        options.removeAllViews()
+        fun group(views: List<View>, label: String? = null) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(2), dp(8), dp(2))
+                background = background(
+                    themeSurfaceColor, themed(Color.rgb(215, 222, 231), themeBorderColor), 10,
+                )
+                label?.let {
+                    addView(TextView(this@MainActivity).apply {
+                        text = it
+                        textSize = 12f
+                        setTextColor(themeMutedColor)
+                        setPadding(0, 0, dp(8), 0)
+                    })
+                }
+                views.forEachIndexed { index, view ->
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    addView(view, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        if (view is Button) dp(40) else ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { if (index > 0) marginStart = dp(6) })
+                }
+            }
+            options.addView(box, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48),
+            ).apply { marginEnd = dp(12) })
+        }
+        checks.forEach { it.textSize = 13f }
+        group(checks)
+        group(others)
+        group(colors, "Cajas")
+    }
+
+    private fun cartonBandCount(band: CartonBoxBand): Int {
+        val table = current ?: return 0
+        val column = table.headers.indexOf("Nro Cajas")
+        if (column < 0) return 0
+        return table.rows.count { cartonBoxesBand(it.getOrElse(column) { "" }) == band }
+    }
+
+    private fun refreshMatchCounter() {
+        if (!::matchCounter.isInitialized) return
+        val hasMatches = matches.isNotEmpty()
+        matchCounter.text = if (hasMatches) "${matchIndex + 1}/${matches.size}" else "0/0"
+        if (isTablet) {
+            matchCounter.textSize = 13f
+            matchCounter.setTypeface(null, if (hasMatches) Typeface.BOLD else Typeface.NORMAL)
+            matchCounter.setTextColor(if (hasMatches) Color.WHITE else themeMutedColor)
+            matchCounter.background = if (hasMatches) {
+                background(Color.rgb(37, 99, 235), Color.rgb(37, 99, 235), 10)
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun savedTabletZoom(table: PdfTable): Float =
+            appPreferences.tabletZoom(table.shortagesMode, TABLET_FOCUSED_ZOOM)
+
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun weighted(gap: Int = 0) = LinearLayout.LayoutParams(
+        0, dp(40), 1f,
+    ).apply {
+        if (gap > 0) this.marginStart = dp(gap)
+    }
+
+    private fun button(label: String, action: () -> Unit) =
+        Button(this).apply {
+            text = label
+            textSize = 12f
+            isAllCaps = false
+            setOnClickListener { action() }
+        }
+
+    private fun compactButton(label: String, action: () -> Unit) =
+        Button(this).apply {
+            text = label
+            textSize = if (isTablet) 13f else 10f
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(if (isTablet) 12 else 7), 0, dp(if (isTablet) 12 else 7), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, if (isTablet) dp(40) else dp(32),
+            )
+            setOnClickListener { action() }
+        }
+
+    private fun boxColorFilterButton(band: CartonBoxBand) =
+        compactButton(band.label) {
+            if (!cartonBoxFilters.add(band)) cartonBoxFilters.remove(band)
+            refreshBoxColorFilterButtons()
+            renderTable()
+            revealCurrentMatch()
+        }.apply {
+            cartonBoxFilterButtons[band] = this
+            refreshBoxColorFilterButton(this, band)
+        }
+
+    private fun refreshBoxColorFilterButtons() {
+        cartonBoxFilterButtons.forEach { (band, button) ->
+            refreshBoxColorFilterButton(button, band)
+        }
+    }
+
+    private fun refreshBoxColorFilterButton(button: Button, band: CartonBoxBand) {
+        val selected = band in cartonBoxFilters
+        val color = cartonBoxesBandColor(band)
+        val count = cartonBandCount(band)
+        val label = if (count > 0) "${band.label} $count" else band.label
+        button.text = if (selected) "✓ $label" else label
+        button.setTextColor(if (band == CartonBoxBand.YELLOW) Color.rgb(45, 37, 15) else Color.WHITE)
+        button.setTypeface(
+            button.typeface,
+            if (selected) Typeface.BOLD else Typeface.NORMAL,
+        )
+        button.background = background(
+            color,
+            if (selected) Color.rgb(34, 45, 59) else color,
+            8,
+        )
+    }
+
+    private val isTablet: Boolean
+        get() = resources.configuration.smallestScreenWidthDp >= 600
+
+    private fun setZoom(value: Float, fitToScreen: Boolean = false) {
+        val minimumZoom = if (isTablet) minOf(0.25f, zoom) else if (current?.shortagesMode == true) 0.25f else 0.5f
+        val maximumZoom = if (isTablet) maxOf(1.6f, zoom, if (fitToScreen) value else 1.6f) else 1.6f
+        val next = value.coerceIn(if (isTablet && fitToScreen) 0.01f else minimumZoom, maximumZoom)
+        if (abs(next - zoom) < 0.015f) return
+        zoom = next
+        if (isTablet && !fitToScreen) {
+            current?.takeIf { !it.fullView && (tableColumnsFixed || it.shortagesMode) }?.let {
+                appPreferences.saveTabletZoom(it.shortagesMode, zoom)
+            }
+        }
+        if (::zoomLabel.isInitialized) zoomLabel.text = "${(zoom * 100).roundToInt()}%"
+        renderTable()
+        if (::tableHorizontal.isInitialized) {
+            tableHorizontal.post {
+                if (tableColumnsFixed) scrollToInitialColumns()
+                else tableHorizontal.scrollTo(0, 0)
+            }
+        }
+    }
+
+    private fun toggleTableColumnsFixed() {
+        val table = current ?: return
+        if (isTablet && table.columnsFixed && !table.shortagesMode) {
+            showFullTable()
+            return
+        }
+        val wasFullAtTop = table.fullView && tableScroll.scrollY <= 0
+        val anchor = captureVerticalAnchor()
+        table.fullView = false
+        if (table.shortagesMode) {
+            table.shortagesMode = false
+            refreshShortagesButton()
+            fixTableColumns(revealMatch = anchor == null)
+        } else if (tableColumnsFixed) {
+            tableColumnsFixed = false
+            tableHorizontal.horizontalScrollLocked = false
+            refreshAdjustButton()
+            renderTable()
+        } else {
+            fixTableColumns(revealMatch = anchor == null)
+        }
+        restoreVerticalAnchor(anchor)
+        if (wasFullAtTop) keepTableAtTop(table)
+    }
+
+    private fun toggleShortagesMode() {
+        val table = current ?: return
+        if ("Faltantes" !in table.headers) return
+        if (isTablet && table.shortagesMode) {
+            showFullTable()
+            return
+        }
+        val wasFullAtTop = table.fullView && tableScroll.scrollY <= 0
+        val anchor = captureVerticalAnchor()
+        table.fullView = false
+        table.shortagesMode = !table.shortagesMode
+        table.columnsFixed = table.shortagesMode
+        tableHorizontal.horizontalScrollLocked = table.columnsFixed
+        refreshAdjustButton()
+        refreshShortagesButton()
+        if (table.shortagesMode) setZoom(initialFocusedZoom(table), fitToScreen = true)
+        renderTable()
+        if (table.shortagesMode) scrollToInitialColumns()
+        restoreVerticalAnchor(anchor)
+        if (wasFullAtTop) keepTableAtTop(table)
+    }
+
+    private fun refreshShortagesButton() {
+        if (!::shortagesButton.isInitialized) return
+        val table = current
+        shortagesButton.visibility = if (table?.headers?.contains("Faltantes") == true) View.VISIBLE else View.GONE
+        styleCenterButton(shortagesButton, table?.shortagesMode == true)
+        shortagesButton.contentDescription = if (table?.shortagesMode == true) {
+            "Desactivar centrado de Faltantes"
+        } else {
+            "Centrar columnas hasta Faltantes"
+        }
+        val column = table?.headers?.indexOf("Faltantes") ?: -1
+        val hasShortages = column >= 0 && table != null &&
+            table.rows.any { it.getOrElse(column) { "" }.isNotBlank() }
+        onlyShortagesCheck.visibility = if (hasShortages) View.VISIBLE else View.GONE
+        if (!hasShortages && onlyShortagesCheck.isChecked) {
+            syncingShortageFilter = true
+            onlyShortagesCheck.isChecked = false
+            syncingShortageFilter = false
+            onlyShortages = false
+        }
+    }
+
+    private fun fixTableColumns(revealMatch: Boolean = true) {
+        val table = current ?: return
+        if (!::tableHorizontal.isInitialized || tableHorizontal.width == 0) return
+        tableColumnsFixed = true
+        tableHorizontal.horizontalScrollLocked = true
+        refreshAdjustButton()
+        setZoom(initialFocusedZoom(table), fitToScreen = true)
+        renderTable()
+        scrollToInitialColumns()
+        if (revealMatch && query.isNotBlank() && matches.isNotEmpty()) revealCurrentMatch(center = true)
+    }
+
+    private fun reframeColumns() {
+        if (tableHorizontal.width == 0) return
+        val table = current ?: return
+        if (tableColumnsFixed || (isTablet && table.fullView)) {
+            val previousZoom = zoom
+            setZoom(initialFocusedZoom(table), fitToScreen = true)
+            if (isTablet && tableColumnsFixed && zoom == previousZoom) renderTable()
+        }
+        tableHorizontal.post {
+            if (isTablet && table.fullView) tableHorizontal.scrollTo(0, 0)
+            else scrollToInitialColumns()
+            if (query.isNotBlank() && matches.isNotEmpty()) revealCurrentMatch(center = true)
+        }
+    }
+
+    private fun refreshAdjustButton() {
+        if (::fullButton.isInitialized) {
+            fullButton.visibility = if (isTablet && current != null) View.VISIBLE else View.GONE
+            styleCenterButton(fullButton, isTablet && current?.fullView == true)
+        }
+        if (::adjustButton.isInitialized) {
+            adjustButton.visibility = if (current == null) View.GONE else View.VISIBLE
+            val active = tableColumnsFixed && current?.shortagesMode != true
+            adjustButton.text = "Fijar"
+            styleCenterButton(adjustButton, active)
+            adjustButton.contentDescription = if (active) {
+                "Desactivar centrado Fijar"
+            } else {
+                "Centrar columnas principales"
+            }
+        }
+    }
+
+    private fun showFullTable() {
+        val table = current ?: return
+        val atTop = tableScroll.scrollY <= 0
+        val anchor = if (atTop) null else captureVerticalAnchor()
+        table.fullView = true
+        table.shortagesMode = false
+        table.columnsFixed = false
+        tableHorizontal.horizontalScrollLocked = false
+        refreshAdjustButton()
+        refreshShortagesButton()
+        setZoom(initialFocusedZoom(table), fitToScreen = true)
+        renderTable()
+        tableHorizontal.post { tableHorizontal.scrollTo(0, 0) }
+        restoreVerticalAnchor(anchor)
+        if (atTop) keepTableAtTop(table)
+    }
+
+    private fun keepTableAtTop(table: PdfTable) {
+        table.verticalScrollY = 0
+        val generation = ++verticalAnchorGeneration
+        tableScroll.doOnPreDraw {
+            if (generation == verticalAnchorGeneration && current === table) {
+                tableScroll.scrollTo(0, 0)
+                stopVerticalScroll()
+            }
+        }
+        tableScroll.post { if (current === table && generation == verticalAnchorGeneration) tableScroll.scrollTo(0, 0) }
+    }
+
+    private fun styleCenterButton(button: Button, active: Boolean) {
+        button.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+        button.setTextColor(themed(Color.rgb(38, 57, 82), Color.rgb(232, 236, 243)))
+        button.background = background(
+            if (active) themed(Color.rgb(190, 218, 247), Color.rgb(40, 85, 130))
+            else themed(Color.rgb(230, 233, 237), Color.rgb(49, 59, 72)),
+            if (active) themed(Color.rgb(104, 151, 199), Color.rgb(116, 172, 226))
+            else themed(Color.rgb(198, 205, 214), Color.rgb(85, 98, 114)),
+            4,
+        )
+    }
+
+    private fun refreshTableColumnsState() {
+        tableHorizontal.horizontalScrollLocked = tableColumnsFixed
+        refreshAdjustButton()
+        refreshShortagesButton()
+    }
+
+    private fun focusSearchOrInitialColumns() {
+        if (query.isNotBlank() && matches.isNotEmpty()) {
+            revealCurrentMatch(center = true)
+        } else {
+            scrollToInitialColumns()
+        }
+    }
+
+    private fun background(fill: Int, stroke: Int, radius: Int) =
+        GradientDrawable().apply {
+            setColor(fill)
+            setStroke(dp(1), stroke)
+            cornerRadius = dp(radius).toFloat()
+        }
+
+    private fun confirmDeleteWmsDownloads() {
+        if (deletingWmsDownloads || oracleView?.isBusy == true) {
+            Toast.makeText(this, "Espera a que termine la operación de WMS.", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Borrar descargas de WMS")
+            .setMessage(
+                "Se borrarán permanentemente los PDF y archivos de Excel descargados por WMS " +
+                    "en esta app. Los archivos fuera de esta carpeta no se borrarán y las " +
+                    "pestañas abiertas permanecerán visibles. ¿Deseas continuar?",
+            )
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Continuar") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Confirmar eliminación")
+                    .setMessage(
+                        "Esta acción no se puede deshacer. ¿Confirmas que quieres borrar " +
+                            "permanentemente las descargas de WMS?",
+                    )
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Borrar") { _, _ -> deleteWmsDownloads() }
+                    .show()
+            }
+            .show()
+    }
+
+    private fun deleteWmsDownloads() {
+        if (deletingWmsDownloads || oracleView?.isBusy == true) {
+            Toast.makeText(this, "Espera a que termine la operación de WMS.", Toast.LENGTH_LONG).show()
+            return
+        }
+        deletingWmsDownloads = true
+        thread(name = "delete-wms-downloads") {
+            var deleted = 0
+            var failed = 0
+            var inProgress = 0
+            var error: String? = null
+            try {
+                val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.canonicalFile
+                    ?: throw IOException("El almacenamiento de descargas no está disponible.")
+                val files = if (directory.exists()) {
+                    directory.listFiles() ?: throw IOException("No se pudo leer la carpeta de descargas.")
+                } else {
+                    emptyArray()
+                }
+                val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val activeNames = mutableSetOf<String>()
+                val completed = mutableMapOf<String, MutableList<Long>>()
+                val cursor = manager.query(DownloadManager.Query())
+                    ?: throw IOException("No se pudieron consultar las descargas.")
+                cursor.use {
+                    val titleColumn = it.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)
+                    val statusColumn = it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                    val uriColumn = it.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)
+                    val idColumn = it.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+                    while (it.moveToNext()) {
+                        val name = it.getString(titleColumn) ?: continue
+                        if (!WMS_DOWNLOAD_NAME.matches(name)) continue
+                        when (it.getInt(statusColumn)) {
+                            DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING,
+                            DownloadManager.STATUS_PAUSED -> activeNames.add(name)
+                            DownloadManager.STATUS_SUCCESSFUL -> {
+                                val localUri = it.getString(uriColumn)?.let(Uri::parse) ?: continue
+                                if (localUri.scheme != "file") continue
+                                val path = localUri.path ?: continue
+                                val file = File(path).canonicalFile
+                                if (file.parentFile == directory && file.name == name) {
+                                    completed.getOrPut(name) { mutableListOf() }.add(it.getLong(idColumn))
+                                }
+                            }
+                        }
+                    }
+                }
+                for (file in files) {
+                    if (!WMS_DOWNLOAD_NAME.matches(file.name)) continue
+                    if (file.name in activeNames) {
+                        inProgress++
+                        continue
+                    }
+                    try {
+                        val canonical = file.canonicalFile
+                        if (canonical.parentFile != directory || canonical.name != file.name || !file.isFile) {
+                            throw IOException("La descarga no es un archivo normal en la carpeta esperada.")
+                        }
+                        for (id in completed[file.name].orEmpty()) {
+                            if (manager.remove(id) != 1) {
+                                throw IOException("No se pudo eliminar el registro de la descarga.")
+                            }
+                        }
+                        if (file.exists() && !file.delete()) {
+                            throw IOException("No se pudo borrar el archivo.")
+                        }
+                        deleted++
+                    } catch (e: IOException) {
+                        failed++
+                        Log.e("MainActivity", "No se pudo borrar la descarga ${file.name}", e)
+                    } catch (e: RuntimeException) {
+                        failed++
+                        Log.e("MainActivity", "No se pudo borrar la descarga ${file.name}", e)
+                    }
+                }
+            } catch (e: IOException) {
+                Log.e("MainActivity", "No se pudieron consultar las descargas de WMS", e)
+                error = e.message ?: "No se pudieron consultar las descargas."
+            } catch (e: RuntimeException) {
+                Log.e("MainActivity", "No se pudieron consultar las descargas de WMS", e)
+                error = "No se pudieron consultar las descargas."
+            }
+            runOnUiThread {
+                deletingWmsDownloads = false
+                if (!isFinishing && !isDestroyed) {
+                    val message = buildString {
+                        append("Archivos borrados: $deleted.")
+                        if (inProgress > 0) append("\nDescargas en curso conservadas: $inProgress.")
+                        if (failed > 0) append("\nNo se pudieron borrar $failed archivos.")
+                        error?.let { append("\n$it") }
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle(if (failed > 0 || error != null) "Eliminación incompleta" else "Descargas de WMS")
+                        .setMessage(message)
+                        .setPositiveButton("Aceptar", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun openFiles() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                "application/pdf", "text/csv", "text/comma-separated-values",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-excel", "application/octet-stream", "text/plain",
+            ))
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        startActivityForResult(intent, REQUEST_OPEN)
+    }
+
+    fun chooseLpnFormat(onChosen: (OracleWmsView.DocumentType) -> Unit) {
+        val choices = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Buscar LPN con")
+            .setView(choices)
+            .setNegativeButton("Cancelar", null)
+            .create()
+        fun addChoice(icon: Int, description: String, format: OracleWmsView.DocumentType) {
+            choices.addView(ImageButton(this).apply {
+                setImageResource(icon)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setBackgroundColor(Color.TRANSPARENT)
+                contentDescription = description
+                setOnClickListener {
+                    dialog.dismiss()
+                    onChosen(format)
+                }
+            }, LinearLayout.LayoutParams(dp(72), dp(72)).apply {
+                marginStart = dp(12)
+                marginEnd = dp(12)
+            })
+        }
+        addChoice(R.drawable.ic_pdf_lpn, "Buscar con PDF", OracleWmsView.DocumentType.PDF)
+        addChoice(R.drawable.ic_excel_lpn, "Buscar con Excel", OracleWmsView.DocumentType.CSV)
+        dialog.show()
+    }
+
+    fun startBarcodeCameraSearch() {
+        chooseLpnFormat { format ->
+            imageScanGeneration++
+            oracle().scanAndSearch(format)
+        }
+    }
+
+    fun startBarcodeGallerySearch() {
+        chooseLpnFormat { format -> openBarcodeImage(format) }
+    }
+
+    fun chooseTextImageSource() {
+        AlertDialog.Builder(this)
+            .setTitle("Leer texto desde")
+            .setItems(arrayOf("Cámara", "Galería")) { _, which ->
+                if (which == 0) captureTextPhoto() else openTextImage()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun captureTextPhoto() {
+        imageScanGeneration++
+        val directory = File(cacheDir, "text-captures")
+        val photo = try {
+            if (!directory.isDirectory && !directory.mkdirs()) {
+                throw IOException("No se pudo crear el directorio temporal.")
+            }
+            File.createTempFile("text_", ".jpg", directory)
+        } catch (error: IOException) {
+            Log.w("TextScan", "No se pudo preparar la fotografía.", error)
+            reportImageScanError(imageScanGeneration, "No se pudo preparar la cámara.")
+            return
+        }
+        val uri = try {
+            FileProvider.getUriForFile(this, "$packageName.textcapture", photo)
+        } catch (error: IllegalArgumentException) {
+            Log.w("TextScan", "No se pudo compartir la fotografía con la cámara.", error)
+            deleteTextPhoto(photo)
+            reportImageScanError(imageScanGeneration, "No se pudo preparar la cámara.")
+            return
+        }
+        pendingTextPhotoName = photo.name
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            clipData = ClipData.newRawUri("Fotografía para leer texto", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        try {
+            startActivityForResult(intent, REQUEST_TEXT_CAMERA)
+        } catch (error: ActivityNotFoundException) {
+            Log.w("TextScan", "No hay una cámara disponible.", error)
+            pendingTextPhotoName = null
+            deleteTextPhoto(photo)
+            reportImageScanError(imageScanGeneration, "No hay una cámara disponible.")
+        } catch (error: SecurityException) {
+            Log.w("TextScan", "No se pudo abrir la cámara.", error)
+            pendingTextPhotoName = null
+            deleteTextPhoto(photo)
+            reportImageScanError(imageScanGeneration, "No se pudo abrir la cámara.")
+        }
+    }
+
+    private fun openTextImage() {
+        imageScanGeneration++
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            startActivityForResult(intent, REQUEST_TEXT_IMAGE)
+        } catch (error: ActivityNotFoundException) {
+            Log.w("TextScan", "No hay un selector de imágenes disponible.", error)
+            reportImageScanError(imageScanGeneration, "No hay un selector de imágenes disponible.")
+        } catch (error: SecurityException) {
+            Log.w("TextScan", "No se pudo abrir el selector de imágenes.", error)
+            reportImageScanError(imageScanGeneration, "No se pudo abrir el selector de imágenes.")
+        }
+    }
+
+    private fun deleteTextPhoto(photo: File?) {
+        if (photo != null && photo.exists() && !photo.delete()) {
+            Log.w("TextScan", "No se pudo borrar la fotografía temporal.")
+        }
+    }
+
+    private fun cropTextImage(uri: Uri, photo: File? = null) {
+        val generation = imageScanGeneration
+        Toast.makeText(this, "Preparando imagen...", Toast.LENGTH_SHORT).show()
+        thread(name = "prepare-text-crop") {
+            var copy: File? = null
+            val crop = try {
+                copy = File.createTempFile("text_crop_", ".image", cacheDir)
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IOException("No se pudo abrir la imagen")
+                input.use { source -> copy.outputStream().use { source.copyTo(it) } }
+                TextImageCrop.open(copy)
+            } catch (error: IOException) {
+                Log.w("TextScan", "No se pudo preparar la imagen.", error)
+                deleteTextPhoto(copy)
+                runOnUiThread { reportImageScanError(generation, "No se pudo abrir la imagen.") }
+                return@thread
+            } catch (error: SecurityException) {
+                Log.w("TextScan", "No se tiene permiso para leer la imagen.", error)
+                deleteTextPhoto(copy)
+                runOnUiThread { reportImageScanError(generation, "No se tiene permiso para leer la imagen.") }
+                return@thread
+            } catch (error: IllegalArgumentException) {
+                Log.w("TextScan", "La imagen no es válida.", error)
+                deleteTextPhoto(copy)
+                runOnUiThread { reportImageScanError(generation, "La imagen no es válida.") }
+                return@thread
+            } finally {
+                deleteTextPhoto(photo)
+            }
+            val imageFile = copy
+            runOnUiThread {
+                if (generation != imageScanGeneration || isFinishing || isDestroyed) {
+                    deleteTextPhoto(imageFile)
+                    return@runOnUiThread
+                }
+                val cropView = TextCropView(this, crop.preview)
+                val content = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(TextView(context).apply {
+                        text = "Arrastra el dedo sobre la imagen para seleccionar el texto."
+                        setPadding(16, 8, 16, 8)
+                    })
+                    addView(cropView, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        (resources.displayMetrics.heightPixels * 0.55f).toInt(),
+                    ))
+                }
+                var submitted = false
+                val dialog = AlertDialog.Builder(this)
+                    .setTitle("Recortar imagen")
+                    .setView(content)
+                    .setPositiveButton("Continuar") { _, _ ->
+                        submitted = true
+                        val selection = cropView.selectedArea()
+                        thread(name = "crop-text-image") {
+                            val bitmap = try {
+                                crop.crop(selection)
+                            } catch (error: IOException) {
+                                Log.w("TextScan", "No se pudo recortar la imagen.", error)
+                                runOnUiThread { reportImageScanError(generation, "No se pudo recortar la imagen.") }
+                                return@thread
+                            } catch (error: IllegalArgumentException) {
+                                Log.w("TextScan", "El recorte no es válido.", error)
+                                runOnUiThread { reportImageScanError(generation, "El recorte no es válido.") }
+                                return@thread
+                            } finally {
+                                deleteTextPhoto(imageFile)
+                            }
+                            recognizeTextImage(bitmap, generation)
+                        }
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .create()
+                textCropDialog = dialog
+                dialog.setOnDismissListener {
+                    if (!submitted) deleteTextPhoto(imageFile)
+                    if (textCropDialog === dialog) textCropDialog = null
+                }
+                dialog.show()
+            }
+        }
+    }
+
+    private fun recognizeTextImage(bitmap: Bitmap, generation: Int) {
+        runOnUiThread {
+            if (generation == imageScanGeneration && !isFinishing && !isDestroyed) {
+                Toast.makeText(this, "Leyendo texto de la imagen...", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val image = InputImage.fromBitmap(bitmap, 0)
+        thread(name = "text-image") {
+            var imageShown = false
+            val recognizer = try {
+                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            } catch (error: RuntimeException) {
+                bitmap.recycle()
+                Log.w("TextScan", "No se pudo preparar el reconocimiento de texto.", error)
+                runOnUiThread { reportImageScanError(generation, "No se pudo preparar la lectura de texto.") }
+                return@thread
+            }
+            try {
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        if (generation != imageScanGeneration || isFinishing || isDestroyed) return@addOnSuccessListener
+                        val text = result.text.trim()
+                        if (text.isEmpty()) {
+                            reportImageScanError(generation, "No se encontró texto legible en la imagen.")
+                        } else {
+                            imageShown = true
+                            selectRecognizedLpn(text, generation, bitmap)
+                        }
+                    }
+                    .addOnFailureListener { error ->
+                        Log.w("TextScan", "No se pudo reconocer el texto.", error)
+                        reportImageScanError(generation, "No se pudo reconocer el texto de la imagen.")
+                    }
+                    .addOnCompleteListener {
+                        recognizer.close()
+                        if (!imageShown) bitmap.recycle()
+                    }
+            } catch (error: RuntimeException) {
+                recognizer.close()
+                bitmap.recycle()
+                Log.w("TextScan", "No se pudo iniciar el reconocimiento de texto.", error)
+                runOnUiThread { reportImageScanError(generation, "No se pudo leer el texto de la imagen.") }
+            }
+        }
+    }
+
+    private fun selectRecognizedLpn(text: String, generation: Int, bitmap: Bitmap) {
+        val candidates = OCR_ST_PATTERN.findAll(text)
+            .map { it.value }
+            .distinctBy { it.uppercase(Locale.ROOT) }
+            .toList()
+        when (candidates.size) {
+            0 -> confirmRecognizedText("", generation, bitmap, "No encontré texto que empiece por ST. Puedes ingresarlo.")
+            1 -> confirmRecognizedText(candidates.first(), generation, bitmap)
+            else -> AlertDialog.Builder(this)
+                .setTitle("Selecciona el texto que empieza por ST")
+                .setItems(candidates.toTypedArray()) { _, which ->
+                    if (generation == imageScanGeneration && !isFinishing && !isDestroyed) {
+                        confirmRecognizedText(candidates[which], generation, bitmap)
+                    }
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        }
+    }
+
+    private fun confirmRecognizedText(
+        text: String,
+        generation: Int,
+        bitmap: Bitmap,
+        message: String = "Puedes editar el LPN antes de continuar.",
+    ) {
+        val input = EditText(this).apply {
+            setText(text)
+            setSelection(text.length)
+            setSingleLine(false)
+            minLines = 1
+            maxLines = 6
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), 0, dp(24), 0)
+            addView(ImageView(context).apply {
+                setImageBitmap(bitmap)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "Imagen recortada para comparar con el texto"
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150),
+            ))
+            addView(input, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("¿Es correcto el texto?")
+            .setMessage(message)
+            .setView(content)
+            .setPositiveButton("Confirmar", null)
+            .setNegativeButton("Cancelar", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().trim()
+                when {
+                    value.isEmpty() -> input.error = "Ingresa un LPN."
+                    value.contains('\n') || value.contains('\r') ->
+                        input.error = "Deja un solo LPN en una línea."
+                    else -> {
+                        dialog.dismiss()
+                        chooseLpnFormat { format ->
+                            if (generation == imageScanGeneration && !isFinishing && !isDestroyed) {
+                                oracle().searchScannedValue(value, format)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun openBarcodeImage(format: OracleWmsView.DocumentType) {
+        imageScanGeneration++
+        pendingBarcodeImageFormat = format
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        startActivityForResult(intent, REQUEST_BARCODE_IMAGE)
+    }
+
+    private fun scanBarcodeImage(uri: Uri, format: OracleWmsView.DocumentType) {
+        val generation = imageScanGeneration
+        Toast.makeText(this, "Leyendo código de la imagen...", Toast.LENGTH_SHORT).show()
+        thread(name = "barcode-image") {
+            val image = try {
+                InputImage.fromFilePath(applicationContext, uri)
+            } catch (error: IOException) {
+                Log.w("TextScan", "No se pudo abrir la imagen para reconocimiento.", error)
+                runOnUiThread { reportImageScanError(generation, "No se pudo abrir la imagen.") }
+                return@thread
+            } catch (error: SecurityException) {
+                Log.w("TextScan", "Sin permiso para leer la imagen de reconocimiento.", error)
+                runOnUiThread { reportImageScanError(generation, "No se tiene permiso para leer la imagen.") }
+                return@thread
+            } catch (error: IllegalArgumentException) {
+                Log.w("TextScan", "Imagen de reconocimiento no valida.", error)
+                runOnUiThread { reportImageScanError(generation, "La imagen no es válida.") }
+                return@thread
+            }
+            val scanner = BarcodeScanning.getClient()
+            scanner.process(image)
+                .addOnSuccessListener { barcodes ->
+                    if (generation != imageScanGeneration || isFinishing || isDestroyed) return@addOnSuccessListener
+                    val values = barcodes.mapNotNull { barcode ->
+                        barcode.rawValue?.trim()?.takeIf(String::isNotEmpty)
+                            ?: barcode.displayValue?.trim()?.takeIf(String::isNotEmpty)
+                    }.distinct()
+                    when (values.size) {
+                        0 -> reportImageScanError(generation, "No se encontró un código legible en la imagen.")
+                        1 -> oracle().searchScannedValue(values.first(), format)
+                        else -> AlertDialog.Builder(this)
+                            .setTitle("Selecciona el código")
+                            .setItems(values.toTypedArray()) { _, which ->
+                                if (generation == imageScanGeneration && !isFinishing && !isDestroyed) {
+                                    oracle().searchScannedValue(values[which], format)
+                                }
+                            }
+                            .setNegativeButton("Cancelar", null)
+                            .show()
+                    }
+                }
+                .addOnFailureListener {
+                    reportImageScanError(generation, "No se pudo leer el código de la imagen.")
+                }
+                .addOnCompleteListener { scanner.close() }
+        }
+    }
+
+    private fun reportImageScanError(generation: Int, message: String) {
+        if (generation == imageScanGeneration && !isFinishing && !isDestroyed) {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("Use document picker result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_TEXT_CAMERA) {
+            val name = pendingTextPhotoName
+            pendingTextPhotoName = null
+            if (name == null) {
+                if (resultCode == RESULT_OK) {
+                    reportImageScanError(imageScanGeneration, "No se recibió la fotografía.")
+                }
+                return
+            }
+            val photo = File(File(cacheDir, "text-captures"), name)
+            if (resultCode == RESULT_OK) {
+                val uri = FileProvider.getUriForFile(this, "$packageName.textcapture", photo)
+                cropTextImage(uri, photo)
+            } else {
+                deleteTextPhoto(photo)
+            }
+            return
+        }
+        if (requestCode == REQUEST_TEXT_IMAGE) {
+            if (resultCode == RESULT_OK) {
+                val uri = data?.data
+                if (uri != null) cropTextImage(uri)
+                else reportImageScanError(imageScanGeneration, "No se recibió una imagen.")
+            }
+            return
+        }
+        if (requestCode == REQUEST_BARCODE_IMAGE) {
+            val format = pendingBarcodeImageFormat
+            pendingBarcodeImageFormat = null
+            if (resultCode == RESULT_OK) {
+                val uri = data?.data
+                when {
+                    format == null -> Toast.makeText(this, "No se pudo determinar el formato elegido.", Toast.LENGTH_LONG).show()
+                    uri == null -> Toast.makeText(this, "No se recibió una imagen.", Toast.LENGTH_LONG).show()
+                    else -> scanBarcodeImage(uri, format)
+                }
+            }
+            return
+        }
+        if (requestCode == REQUEST_OPEN && resultCode == RESULT_OK && data != null) {
+            val uris = mutableListOf<Uri>()
+            data.data?.let(uris::add)
+            data.clipData?.let { clip ->
+                for (index in 0 until clip.itemCount) {
+                    clip.getItemAt(index).uri?.let(uris::add)
+                }
+            }
+            val unique = uris.distinct()
+            if (unique.isNotEmpty()) parsePdfs(unique)
+        }
+    }
+
+    private fun parsePdfs(
+        uris: List<Uri>,
+        expectedLpn: String? = null,
+        isCurrentImport: () -> Boolean = { true },
+    ) {
+        setTableStatus("Leyendo ${uris.size} archivo(s)...")
+        thread(name = "pdf-import") {
+            val parsed = mutableListOf<PdfTable>()
+            val errors = mutableListOf<String>()
+            for (uri in uris) {
+                try {
+                    val permission = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(uri, permission)
+                    }
+                    val name = displayName(uri)
+                    val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    val table = if (extension == "csv" || extension == "xlsx") {
+                        val input = contentResolver.openInputStream(uri)
+                            ?: throw IllegalArgumentException("No se pudo abrir $name")
+                        val imported = input.use {
+                            if (extension == "csv") SpreadsheetParser.parseCsv(it, expectedLpn)
+                            else SpreadsheetParser.parseXlsx(it)
+                        }
+                        PdfTable(
+                            name = name,
+                            headers = imported.headers,
+                            rows = imported.rows.toMutableList(),
+                            cartonNumber = imported.lpn,
+                            cartonBoxes = imported.totalBoxes,
+                        )
+                    } else if (extension == "pdf" || contentResolver.getType(uri) == "application/pdf") {
+                        PackingListParser.parse(this, uri, name)
+                    } else {
+                        throw IllegalArgumentException("Formato no compatible. Usa PDF, CSV o XLSX.")
+                    }
+                    parsed += withShortagesColumn(table).copy(
+                        columnsFixed = true,
+                        shortagesMode = false,
+                        fullView = false,
+                    )
+                } catch (error: Exception) {
+                    Log.e("MainActivity", "No se pudo leer el archivo seleccionado.", error)
+                    errors += "${displayName(uri)}: ${error.message ?: "error de lectura"}"
+                }
+
+            }
+            runOnUiThread {
+                if (!isCurrentImport()) return@runOnUiThread
+                if (parsed.isNotEmpty()) {
+                    saveCurrentScrollPosition()
+                    tables += parsed
+                    selectedIndex = tables.lastIndex
+                    resetSearch()
+                    refreshTableColumnsState()
+                    refresh(centerFocusedColumns = true, restoreVerticalPosition = true)
+                }
+                if (errors.isNotEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Algunos archivos no se pudieron leer")
+                        .setMessage(errors.joinToString("\n\n"))
+                        .setPositiveButton("Cerrar", null)
+                        .show()
+                }
+                if (parsed.isNotEmpty()) {
+                    Toast.makeText(this, "${parsed.size} archivo(s) cargado(s)", Toast.LENGTH_SHORT).show()
+                }
+                val warnings = parsed.mapNotNull { it.parseWarning }
+                if (warnings.isNotEmpty()) {
+                    Toast.makeText(this, warnings.first(), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun withShortagesColumn(table: PdfTable): PdfTable {
+        val index = table.headers.indexOf("Nro Cajas") + 1
+        require(index > 0) { "No se encontró la columna Nro Cajas." }
+        val headers = table.headers.toMutableList().apply { add(index, "Faltantes") }
+        val rows = table.rows.map { row -> row.toMutableList().apply { add(index, "") }.toList() }.toMutableList()
+        return table.copy(headers = headers, rows = rows)
+    }
+
+    private fun displayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (column >= 0) cursor.getString(column)?.let { return it }
+                }
+            }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
+            ?: "Packing list"
+    }
+
+    private fun resetSearch() {
+        clearSumSelection(render = false)
+        cancelPendingSearchUpdate()
+        query = ""
+        matches = emptyList()
+        matchIndex = 0
+        evaluatedQuery = ""
+        if (::searchInput.isInitialized) {
+            suppressSearchUpdates = true
+            try {
+                searchInput.setText("")
+            } finally {
+                suppressSearchUpdates = false
+            }
+        }
+    }
+
+    private fun performSearch() {
+        cancelPendingSearchUpdate()
+        val requestedQuery = searchInput.text.toString().trim()
+        if (requestedQuery != query) {
+            query = requestedQuery
+            matchIndex = 0
+        }
+        if (query != evaluatedQuery) {
+            matchIndex = 0
+            recalculateMatches()
+        } else if (matches.isNotEmpty()) {
+            matchIndex = (matchIndex + 1) % matches.size
+        } else {
+            matchIndex = 0
+        }
+        renderTable()
+        revealCurrentMatch()
+    }
+
+    private fun scheduleSearchUpdate() {
+        cancelPendingSearchUpdate()
+        val update = Runnable {
+            pendingSearchUpdate = null
+            recalculateMatches()
+            renderTable()
+            revealCurrentMatch()
+        }
+        pendingSearchUpdate = update
+        searchHandler.postDelayed(update, SEARCH_DEBOUNCE_MS)
+    }
+
+    private fun cancelPendingSearchUpdate() {
+        pendingSearchUpdate?.let(searchHandler::removeCallbacks)
+        pendingSearchUpdate = null
+    }
+
+    private fun updateSearchSettingsButton() {
+        val restricted = searchColumns != null
+        searchSettingsButton.setColorFilter(
+            if (restricted) themed(Color.rgb(25, 100, 177), Color.rgb(140, 190, 255))
+            else themeMutedColor,
+        )
+        searchSettingsButton.contentDescription =
+            if (restricted) "Configurar búsqueda: columnas específicas"
+            else "Configurar búsqueda: todas las columnas"
+    }
+
+    private fun chooseSearchColumns() {
+        val options = arrayOf("Todas las columnas", "Columnas específicas")
+        AlertDialog.Builder(this)
+            .setTitle("Buscar palabras en")
+            .setSingleChoiceItems(options, if (searchColumns == null) 0 else 1) { dialog, choice ->
+                dialog.dismiss()
+                if (choice == 0) {
+                    applySearchColumns(null)
+                } else {
+                    chooseSpecificSearchColumns()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun chooseSpecificSearchColumns() {
+        val selected = BooleanArray(SEARCH_COLUMN_OPTIONS.size) { index ->
+            searchColumns?.contains(SEARCH_COLUMN_OPTIONS[index]) ?: false
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Columnas para buscar")
+            .setMultiChoiceItems(SEARCH_COLUMN_OPTIONS.toTypedArray(), selected) { _, index, checked ->
+                selected[index] = checked
+            }
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val columns = SEARCH_COLUMN_OPTIONS.filterIndexed { index, _ -> selected[index] }.toSet()
+                if (columns.isEmpty()) {
+                    Toast.makeText(this, "Selecciona al menos una columna.", Toast.LENGTH_SHORT).show()
+                } else {
+                    applySearchColumns(columns)
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun applySearchColumns(columns: Set<String>?) {
+        searchColumns = columns
+        appPreferences.searchColumns = columns
+        updateSearchSettingsButton()
+        cancelPendingSearchUpdate()
+        matchIndex = 0
+        recalculateMatches()
+        renderTable()
+        revealCurrentMatch()
+    }
+
+    private fun recalculateMatches() {
+        val table = current ?: run {
+            matches = emptyList()
+            evaluatedQuery = query
+            return
+        }
+        val terms = words(query)
+        val columns = table.headers.indices.filter { column ->
+            searchColumns?.contains(table.headers[column]) ?: true
+        }
+        val found = mutableListOf<CellRef>()
+        for ((rowIndex, row) in table.normalizedRows.withIndex()) {
+            val rowMatches = terms.all { term ->
+                columns.any { column -> row.getOrNull(column)?.contains(term) == true }
+            }
+            if (terms.isNotEmpty() && rowMatches) {
+                for (column in columns) {
+                    val value = row.getOrNull(column) ?: continue
+                    if (terms.any(value::contains)) found += CellRef(rowIndex, column)
+                }
+            }
+        }
+        val rowOrder = if (sortedColumn >= 0) {
+            sortedRows.withIndex().associate { it.value to it.index }
+        } else {
+            table.rows.indices.withIndex().associate { it.value to it.index }
+        }
+        matches = found.sortedWith(
+            compareBy<CellRef> { rowOrder[it.row] ?: Int.MAX_VALUE }.thenBy { it.column },
+        )
+        matchIndex = matchIndex.coerceIn(0, max(0, matches.lastIndex))
+        evaluatedQuery = query
+    }
+
+    private fun normalize(value: String): String = normalizeSearchText(value)
+
+    private fun words(value: String): List<String> =
+        normalize(value).split(Regex("\\s+")).filter(String::isNotBlank)
+
+    private fun moveMatch(delta: Int) {
+        if (matches.isEmpty()) {
+            setTableStatus("No hay coincidencias para recorrer.")
+            return
+        }
+        matchIndex = (matchIndex + delta + matches.size) % matches.size
+        renderTable()
+        revealCurrentMatch()
+    }
+
+    private fun revealCurrentMatch(center: Boolean = false) {
+        val table = current ?: return
+        val cell = matches.getOrNull(matchIndex) ?: return
+        val visibleIndex = visibleRows().indexOf(cell.row)
+        if (visibleIndex < 0) return
+        val row = tableContainer.getChildAt(visibleIndex + 1) as? ViewGroup ?: return
+        val matchedCell = row.getChildAt(cell.column) ?: return
+        tableScroll.post {
+            if (current !== table) return@post
+            val cellLeft = row.left + matchedCell.left
+            val cellRight = row.left + matchedCell.right
+            val visibleLeft = tableHorizontal.scrollX
+            val visibleRight = visibleLeft + tableHorizontal.width
+            val targetX = if (tableColumnsFixed) {
+                visibleLeft
+            } else if (center) {
+                (cellLeft + (cellRight - cellLeft) / 2 - tableHorizontal.width / 2)
+                    .coerceIn(0, (tableContainer.width - tableHorizontal.width).coerceAtLeast(0))
+            } else {
+                when {
+                    cellLeft < visibleLeft -> cellLeft
+                    cellRight > visibleRight -> cellRight - tableHorizontal.width
+                    else -> visibleLeft
+                }.coerceAtLeast(0)
+            }
+            tableHorizontal.smoothScrollTo(targetX, 0)
+            val targetY = if (center) {
+                row.top + row.height / 2 - tableScroll.height / 2
+            } else {
+                row.top
+            }
+            tableScroll.smoothScrollTo(0, targetY.coerceAtLeast(0))
+        }
+    }
+
+    private fun visibleRows(): List<Int> {
+        val table = current ?: return emptyList()
+        var rows = sortedRows.ifEmpty { table.rows.indices.toList() }
+        if (onlyMatches && query.isNotBlank()) {
+            val matchRows = matches.mapTo(mutableSetOf()) { it.row }
+            rows = rows.filter(matchRows::contains)
+        }
+        if (onlyUnmarked || onlyMarked) {
+            val markedRows = table.painted.mapTo(mutableSetOf()) { it.row }
+            rows = if (onlyMarked) {
+                rows.filter(markedRows::contains)
+            } else {
+                rows.filter { it !in markedRows }
+            }
+        }
+        if (cartonBoxFilters.isNotEmpty()) {
+            rows = rows.filter { row ->
+                val column = table.headers.indexOf("Nro Cajas")
+                cartonBoxesBand(table.rows[row].getOrElse(column) { "" }) in cartonBoxFilters
+            }
+        }
+        val column = table.headers.indexOf("Faltantes")
+        if (onlyShortages && column >= 0) {
+            rows = rows.filter { table.rows[it].getOrElse(column) { "" }.isNotBlank() }
+        }
+        return rows
+    }
+
+    private fun refreshFilterIndicator() {
+        if (!::filterIndicator.isInitialized) return
+        val hasActiveFilters =
+            (onlyMatches && query.isNotBlank()) ||
+                onlyMarked ||
+                onlyUnmarked ||
+                (onlyShortages && current?.headers?.contains("Faltantes") == true) ||
+                cartonBoxFilters.isNotEmpty()
+        filterIndicator.visibility = if (hasActiveFilters) View.VISIBLE else View.GONE
+    }
+
+    private fun refresh(
+        centerFocusedColumns: Boolean = false,
+        restoreVerticalPosition: Boolean = false,
+    ) {
+        refreshAdjustButton()
+        refreshShortagesButton()
+        refreshTableTabs()
+        emptyState.visibility = if (current == null) View.VISIBLE else View.GONE
+        tableScroll.visibility = if (current == null) View.GONE else View.VISIBLE
+        recalculateMatches()
+        renderTable()
+        val tableToRestore = if (restoreVerticalPosition) current else null
+        val restoreGeneration = if (restoreVerticalPosition) ++scrollRestoreGeneration else scrollRestoreGeneration
+        if (restoreVerticalPosition) pendingScrollRestore = tableToRestore
+        if (centerFocusedColumns && current != null) {
+            tableHorizontal.post {
+                val table = current ?: return@post
+                if (restoreVerticalPosition && (table !== tableToRestore || restoreGeneration != scrollRestoreGeneration)) {
+                    return@post
+                }
+                setZoom(initialFocusedZoom(table), fitToScreen = true)
+                if (tableToRestore != null) restoreScrollPosition(tableToRestore, restoreGeneration)
+                tableHorizontal.post {
+                    if (isTablet && table.fullView) tableHorizontal.scrollTo(0, 0)
+                    else focusSearchOrInitialColumns()
+                }
+            }
+        } else if (current != null) {
+            scrollToInitialColumns()
+            if (tableToRestore != null) restoreScrollPosition(tableToRestore, restoreGeneration)
+        }
+    }
+
+    private fun saveCurrentScrollPosition() {
+        verticalAnchorGeneration++
+        val table = current ?: return
+        if (pendingScrollRestore !== table) table.verticalScrollY = tableScroll.scrollY
+        stopVerticalScroll()
+    }
+
+    private fun captureVerticalAnchor(): VerticalAnchor? {
+        val table = current ?: return null
+        val visible = visibleRows()
+        val center = tableScroll.scrollY + tableScroll.height / 2f
+        val containerTop = tableHorizontal.top + tableContainer.top
+        var bestIndex = -1
+        var bestDistance = Float.MAX_VALUE
+        for (index in visible.indices) {
+            val row = tableContainer.getChildAt(index + 1) ?: continue
+            if (row.height <= 0) continue
+            val top = containerTop + row.top
+            val distance = when {
+                center < top -> top - center
+                center > top + row.height -> center - top - row.height
+                else -> 0f
+            }
+            if (distance < bestDistance) {
+                bestIndex = index
+                bestDistance = distance
+            }
+        }
+        if (bestIndex < 0) return null
+        val row = tableContainer.getChildAt(bestIndex + 1) ?: return null
+        val top = containerTop + row.top
+        val fraction = ((center - top) / row.height).coerceIn(0f, 1f)
+        val viewportY = top + row.height * fraction - tableScroll.scrollY
+        stopVerticalScroll()
+        return VerticalAnchor(table, visible[bestIndex], fraction, viewportY)
+    }
+
+    private fun restoreVerticalAnchor(anchor: VerticalAnchor?) {
+        val generation = ++verticalAnchorGeneration
+        if (anchor == null) return
+        tableScroll.doOnPreDraw {
+            if (generation != verticalAnchorGeneration || current !== anchor.table) return@doOnPreDraw
+            val index = visibleRows().indexOf(anchor.row)
+            if (index < 0) return@doOnPreDraw
+            val row = tableContainer.getChildAt(index + 1) ?: return@doOnPreDraw
+            val top = tableHorizontal.top + tableContainer.top + row.top
+            val target = (top + row.height * anchor.fraction - anchor.viewportY).roundToInt()
+            tableScroll.scrollTo(0, target.coerceAtLeast(0))
+            stopVerticalScroll()
+        }
+    }
+
+    private fun stopVerticalScroll() {
+        // Replace any ongoing scroll animation with one at the current position.
+        tableScroll.smoothScrollTo(0, tableScroll.scrollY)
+    }
+
+    private fun restoreScrollPosition(table: PdfTable, generation: Int) {
+        tableScroll.doOnPreDraw {
+            if (generation == scrollRestoreGeneration && current === table) {
+                tableScroll.scrollTo(0, table.verticalScrollY)
+                stopVerticalScroll()
+                pendingScrollRestore = null
+            }
+        }
+    }
+
+    private fun initialFocusedZoom(table: PdfTable): Float {
+        if (!::tableHorizontal.isInitialized || tableHorizontal.width == 0) return 1f
+        val widths = tableColumnWidths(table)
+        val full = isTablet && table.fullView
+        val firstColumn = if (full) 0 else focusedFirstColumn(table)
+        val lastColumn = if (full) widths.lastIndex else focusedLastColumn(table)
+        if (firstColumn < 0 || lastColumn < firstColumn) return 1f
+        val focusedWidth = widths.slice(firstColumn..lastColumn).sum() +
+            if (full) 0 else (FOCUSED_FIRST_COLUMN_MIN_WIDTH_DP - widths[firstColumn]).coerceAtLeast(0)
+        val availableDp = (tableHorizontal.width - dp(12)).toFloat() /
+            resources.displayMetrics.density
+        if (focusedWidth <= 0 || availableDp <= 0f) return 1f
+        val minimumZoom = if (table.shortagesMode) 0.25f else 0.5f
+        return if (isTablet && full) availableDp / focusedWidth
+        else if (isTablet) savedTabletZoom(table)
+        else (availableDp / focusedWidth).coerceIn(minimumZoom, 1f)
+    }
+
+    private fun scrollToInitialColumns() {
+        val table = current ?: return
+        val firstColumn = focusedFirstColumn(table)
+        val lastColumn = focusedLastColumn(table)
+        if (firstColumn < 0 || lastColumn < firstColumn) {
+            tableHorizontal.post { tableHorizontal.scrollTo(0, 0) }
+            return
+        }
+
+        tableHorizontal.post {
+            val headerRow = tableContainer.getChildAt(0) as? ViewGroup ?: return@post
+            if (lastColumn >= headerRow.childCount) return@post
+
+            val first = headerRow.getChildAt(firstColumn)
+            val last = headerRow.getChildAt(lastColumn)
+            val maxScroll = (tableContainer.width - tableHorizontal.width).coerceAtLeast(0)
+            val groupWidth = last.right - first.left
+            val targetX = if (groupWidth > tableHorizontal.width) {
+                (headerRow.left + first.left).coerceIn(0, maxScroll)
+            } else {
+                (headerRow.left + (first.left + last.right) / 2 - tableHorizontal.width / 2)
+                    .coerceIn(0, maxScroll)
+            }
+            tableHorizontal.scrollTo(targetX, 0)
+        }
+    }
+
+    private fun focusedFirstColumn(table: PdfTable): Int {
+        val style = table.headers.indexOfFirst { it.equals("Estilo", ignoreCase = true) }
+        return if (style >= 0) style else table.headers.indexOfFirst {
+            it.equals("Codigo", ignoreCase = true)
+        }
+    }
+
+    private fun focusedLastColumn(table: PdfTable): Int =
+        table.headers.indexOf(if (table.shortagesMode) "Faltantes" else "Nro Cajas")
+
+    private fun refreshTableTabs() {
+        tableTabs.removeAllViews()
+        tableTabsScroll.visibility = if (tables.isEmpty()) View.GONE else View.VISIBLE
+        var selectedTab: View? = null
+        tables.forEachIndexed { index, table ->
+            val label = tableLabel(index)
+            val selected = index == selectedIndex
+            val tab = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(7), 0, dp(2), 0)
+                background = background(
+                    if (selected) themed(Color.rgb(224, 235, 248), Color.rgb(48, 75, 104)) else themeSurfaceColor,
+                    if (selected) themed(Color.rgb(139, 165, 195), Color.rgb(116, 160, 205)) else themeBorderColor,
+                    7,
+                )
+                setOnClickListener { selectTable(index) }
+            }
+            val nameView = TextView(this).apply {
+                text = label
+                textSize = 11f
+                maxLines = 1
+                maxWidth = dp(150)
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(themed(Color.rgb(38, 57, 82), themeTextColor))
+                setOnClickListener { selectTable(index) }
+            }
+            tab.addView(nameView, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30),
+            ))
+            val closeView = TextView(this).apply {
+                text = "×"
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setTextColor(themed(Color.rgb(90, 100, 112), themeMutedColor))
+                contentDescription = "Cerrar $label"
+                setOnClickListener { requestCloseTable(index) }
+            }
+            tab.addView(closeView, LinearLayout.LayoutParams(dp(26), dp(30)))
+            tableTabs.addView(tab, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30),
+            ).apply { marginEnd = dp(6) })
+            if (selected) selectedTab = tab
+        }
+        selectedTab?.let { tab ->
+            tableTabsScroll.post { tableTabsScroll.smoothScrollTo(tab.left, 0) }
+        }
+    }
+
+    private fun tableLabel(index: Int): String {
+        val cartonNumber = tables[index].cartonNumber
+            ?: return "Documento ${index + 1}"
+        val duplicateCount = tables.count { it.cartonNumber == cartonNumber }
+        return if (duplicateCount > 1) "$cartonNumber (${index + 1})" else cartonNumber
+    }
+
+    private fun selectTable(index: Int) {
+        if (index !in tables.indices || index == selectedIndex) return
+        saveCurrentScrollPosition()
+        selectedIndex = index
+        resetSearch()
+        refreshTableColumnsState()
+        refresh(centerFocusedColumns = true, restoreVerticalPosition = true)
+    }
+
+    private fun requestCloseTable(index: Int) {
+        val table = tables.getOrNull(index) ?: return
+        if (table.painted.isEmpty()) {
+            closeTable(index)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Cerrar ${table.cartonNumber ?: "documento"}")
+            .setMessage("Se perderán las ${table.painted.size} marcas de esta tabla.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Cerrar") { _, _ -> closeTable(index) }
+            .show()
+    }
+
+    private fun closeTable(index: Int) {
+        if (index !in tables.indices) return
+        val closingSelected = index == selectedIndex
+        if (closingSelected) saveCurrentScrollPosition()
+        tables.removeAt(index)
+        selectedIndex = when {
+            tables.isEmpty() -> -1
+            index < selectedIndex -> selectedIndex - 1
+            closingSelected -> index.coerceAtMost(tables.lastIndex)
+            else -> selectedIndex
+        }
+        if (closingSelected) {
+            resetSearch()
+            refreshTableColumnsState()
+        }
+        refresh(centerFocusedColumns = closingSelected, restoreVerticalPosition = closingSelected)
+    }
+
+    private fun renderTable() {
+        if (!::tableContainer.isInitialized) return
+        refreshShortagesButton()
+        if (query != evaluatedQuery) {
+            cancelPendingSearchUpdate()
+            recalculateMatches()
+        }
+        refreshFilterIndicator()
+        val table = current ?: run {
+            tableContainer.removeAllViews()
+            if (::matchCounter.isInitialized) matchCounter.text = "0/0"
+            setTableStatus("Abre un archivo para empezar.")
+            return
+        }
+        sortedRows = if (sortedColumn >= 0) {
+            val direction = if (sortDescending) -1 else 1
+            val descriptionColumn = table.headers.indexOfFirst {
+                it.equals("Descripcion", ignoreCase = true)
+            }
+            val descriptionSortValues = if (sortedColumn == descriptionColumn) {
+                table.rows.map { row -> normalize(row[sortedColumn].trim()) }
+            } else {
+                null
+            }
+            table.rows.indices.sortedWith { a, b ->
+                val comparison = descriptionSortValues?.let { values ->
+                    values[a].compareTo(values[b])
+                } ?: compareCells(table.rows[a][sortedColumn], table.rows[b][sortedColumn])
+                direction * comparison
+            }
+        } else table.rows.indices.toList()
+        val activeMatch = matches.getOrNull(matchIndex)
+        val rowOrder = sortedRows.withIndex().associate { it.value to it.index }
+        matches = matches.sortedWith(
+            compareBy<CellRef> { rowOrder[it.row] ?: Int.MAX_VALUE }.thenBy { it.column },
+        )
+        val activeMatchIndex = activeMatch?.let { matches.indexOf(it) } ?: -1
+        matchIndex = if (activeMatchIndex >= 0) {
+            activeMatchIndex
+        } else {
+            matchIndex.coerceIn(0, max(0, matches.lastIndex))
+        }
+
+        val columnWidths = tableColumnWidths(table)
+        val firstFocusedColumn = focusedFirstColumn(table)
+        val lastFocusedColumn = focusedLastColumn(table)
+        val restrictColumns = isTablet && table.columnsFixed &&
+            firstFocusedColumn >= 0 && lastFocusedColumn >= firstFocusedColumn
+        if (restrictColumns && tableHorizontal.width > 0) {
+            val focusedWidth = (firstFocusedColumn..lastFocusedColumn).sumOf { columnWidths[it] }
+            val availableDp = (tableHorizontal.width - dp(12)) /
+                resources.displayMetrics.density / zoom
+            val extraWidth = (availableDp.toInt() - focusedWidth - (lastFocusedColumn - firstFocusedColumn + 1))
+                .coerceAtLeast(0)
+            if (focusedWidth > 0 && extraWidth > 0) {
+                var distributed = 0
+                for (column in firstFocusedColumn..lastFocusedColumn) {
+                    val addition = if (column == lastFocusedColumn) extraWidth - distributed
+                    else (extraWidth.toLong() * columnWidths[column] / focusedWidth).toInt()
+                    columnWidths[column] += addition
+                    distributed += addition
+                }
+            }
+        }
+        tableContainer.removeAllViews()
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+        }
+        table.headers.forEachIndexed { column, header ->
+            val suffix = if (column == sortedColumn) {
+                if (sortDescending) " ▼" else " ▲"
+            } else ""
+            val cell = cellView(
+                displayHeader(table, header) + suffix, HEADER_BG, Color.WHITE, true, column, columnWidths,
+            )
+            if (restrictColumns && column !in firstFocusedColumn..lastFocusedColumn) cell.visibility = View.GONE
+            cell.setOnClickListener {
+                if (sortedColumn == column) sortDescending = !sortDescending
+                else {
+                    sortedColumn = column
+                    sortDescending = false
+                }
+                renderTable()
+                revealCurrentMatch()
+            }
+            headerRow.addView(cell)
+        }
+        tableContainer.addView(headerRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        val searchTerms = words(query)
+        val matchingCells = matches.toHashSet()
+        val rowsToShow = visibleRows()
+        rowsToShow.forEachIndexed { visibleRow, rowIndex ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isBaselineAligned = false
+            }
+            table.rows[rowIndex].forEachIndexed { column, value ->
+                val ref = CellRef(rowIndex, column)
+                val isPainted = ref in table.painted
+                val isSumCell = ref in sumCells
+                val fill = when {
+                    isSumCell -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
+                    isPainted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
+                    visibleRow % 2 == 1 -> themed(ALTERNATE_BG, Color.rgb(42, 51, 63))
+                    else -> themeSurfaceColor
+                }
+                val view = cellView(
+                    value, fill, themeBorderColor, false, column, columnWidths, isPainted,
+                    if (ref in matchingCells) searchTerms else emptyList(),
+                    ref == matches.getOrNull(matchIndex),
+                )
+                if (restrictColumns && column !in firstFocusedColumn..lastFocusedColumn) view.visibility = View.GONE
+                val isBoxColumn = table.headers.getOrNull(column)
+                    ?.equals("Nro Cajas", ignoreCase = true) == true
+                val isShortagesColumn = table.headers.getOrNull(column) == "Faltantes"
+                view.setOnClickListener {
+                    if (sumSelectionActive && isBoxColumn) toggleSumCell(ref)
+                    else if (isShortagesColumn) editShortage(ref)
+                    else confirmCell(ref)
+                }
+                if (isBoxColumn) {
+                    view.setOnLongClickListener {
+                        if (sumSelectionActive) toggleSumCell(ref)
+                        else startSumSelection(ref)
+                        true
+                    }
+                }
+                row.addView(view)
+            }
+            tableContainer.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        refreshMatchCounter()
+        refreshBoxColorFilterButtons()
+        setTableStatus("Total de filas: ${table.rows.size}" + (table.parseWarning?.let { " - $it" } ?: ""))
+    }
+
+    private fun cellView(
+        value: String,
+        fill: Int,
+        stroke: Int,
+        header: Boolean,
+        column: Int,
+        columnWidths: IntArray,
+        isPainted: Boolean = false,
+        searchTerms: List<String> = emptyList(),
+        activeSearch: Boolean = false,
+    ): TextView =
+        TextView(this).apply {
+            text = if (header) value else styledCellText(value, isPainted, searchTerms, activeSearch)
+            textSize = (if (header) 12f else 13f) * zoom
+            setTextColor(
+                when {
+                    header -> Color.WHITE
+                    current?.headers?.getOrNull(column) == "Nro Cajas" -> cartonBoxesTextColor(value)
+                    else -> themeTextColor
+                },
+            )
+            if (header) setTypeface(typeface, Typeface.BOLD)
+            val columnName = current?.headers?.getOrNull(column)
+            gravity = if (isTablet || header || columnName == "Faltantes" || columnName == "Nro Cajas" || columnName == "Nro Paquetes" ||
+                columnName == "Nro Unids") Gravity.CENTER else Gravity.CENTER_VERTICAL
+            includeFontPadding = isPainted
+            maxLines = if (header || columnName == "Descripcion") 2 else 1
+            val horizontalPadding = (6 * zoom).roundToInt()
+            val verticalPadding = (4 * zoom).roundToInt()
+            setPadding(dp(horizontalPadding), dp(verticalPadding), dp(horizontalPadding), dp(verticalPadding))
+            val height = maxOf(44, (if (header) 52 else 56).let { (it * zoom).roundToInt() })
+            background = background(fill, stroke, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                dp((columnWidths[column] * zoom).roundToInt()),
+                dp(height),
+            )
+        }
+
+    private fun tableColumnWidths(table: PdfTable): IntArray {
+        val widths = measuredColumnWidths(table)
+        val lpn = table.cartonNumber ?: return widths
+        val focusedColumn = focusedFirstColumn(table)
+        for (other in tables) {
+            if (other === table || !lpn.equals(other.cartonNumber, ignoreCase = true)) continue
+            val otherWidths = measuredColumnWidths(other)
+            val otherFocusedColumn = focusedFirstColumn(other)
+            for (column in widths.indices) {
+                val otherColumn = if (column == focusedColumn) otherFocusedColumn
+                    else other.headers.indexOf(table.headers[column])
+                if (otherColumn >= 0) widths[column] = max(widths[column], otherWidths[otherColumn])
+            }
+        }
+        return widths
+    }
+
+    private fun displayHeader(table: PdfTable, header: String): String {
+        val total = table.cartonBoxes
+        if (header != "Nro Cajas" || total == null) return header
+        val formatted = total.toBigDecimalOrNull()?.setScale(3, RoundingMode.HALF_UP)
+            ?.toPlainString() ?: total
+        return "NC: $formatted"
+    }
+
+    private fun measuredColumnWidths(table: PdfTable): IntArray {
+        val widths = table.headers.map { header ->
+            when (header) {
+                "Codigo" -> 86
+                "Codigo Alternativo" -> 100
+                "Estilo" -> FOCUSED_FIRST_COLUMN_MIN_WIDTH_DP
+                "Descripcion" -> 195
+                "Nro Cajas" -> 110
+                "Faltantes" -> 86
+                "Nro Paquetes" -> 88
+                "Nro Unids" -> 74
+                else -> 86
+            }
+        }.toIntArray()
+        val density = resources.displayMetrics.density
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics,
+            )
+        }
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics,
+            )
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        for (column in widths.indices) {
+            val sortedSuffix = if (column == table.sortedColumn) " ▲" else ""
+            var requiredPixels = headerPaint.measureText(displayHeader(table, table.headers[column]) + sortedSuffix)
+            for (row in table.rows) {
+                val value = row.getOrElse(column) { "" }
+                val textWidth = if (table.headers[column] == "Descripcion") {
+                    minimumTwoLineWidth(value, bodyPaint)
+                } else {
+                    bodyPaint.measureText(value)
+                }
+                requiredPixels = max(requiredPixels, textWidth)
+            }
+            if (table.painted.any { it.column == column }) {
+                requiredPixels += bodyPaint.measureText("✓ ")
+            }
+            val requiredDp = kotlin.math.ceil(requiredPixels / density).toInt() + 16
+            widths[column] = max(widths[column], requiredDp)
+        }
+        return widths
+    }
+
+    private fun minimumTwoLineWidth(value: String, paint: Paint): Float {
+        val words = value.trim().split(Regex("\\s+")).filter(String::isNotBlank)
+        if (words.isEmpty()) return 0f
+        var best = paint.measureText(value)
+        for (split in 1 until words.size) {
+            val firstLine = words.take(split).joinToString(" ")
+            val secondLine = words.drop(split).joinToString(" ")
+            best = minOf(
+                best,
+                max(paint.measureText(firstLine), paint.measureText(secondLine)),
+            )
+        }
+        return best
+    }
+
+    private fun cartonBoxesTextColor(value: String): Int {
+        return when (cartonBoxesBand(value)) {
+            CartonBoxBand.GREEN -> themed(cartonBoxesBandColor(CartonBoxBand.GREEN), Color.rgb(112, 220, 187))
+            CartonBoxBand.YELLOW -> themed(cartonBoxesBandColor(CartonBoxBand.YELLOW), Color.rgb(255, 211, 96))
+            CartonBoxBand.RED -> themed(cartonBoxesBandColor(CartonBoxBand.RED), Color.rgb(255, 137, 137))
+            null -> themeTextColor
+        }
+    }
+
+    private fun cartonBoxesBandColor(band: CartonBoxBand): Int =
+        when (band) {
+            CartonBoxBand.GREEN -> Color.rgb(0, 121, 107)
+            CartonBoxBand.YELLOW -> Color.rgb(183, 134, 0)
+            CartonBoxBand.RED -> Color.rgb(198, 40, 40)
+        }
+
+    private fun startSumSelection(ref: CellRef) {
+        val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
+        if (BoxQuantity.parse(value) == null) {
+            Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
+            return
+        }
+        sumCells.clear()
+        sumCells.add(ref)
+        sumSelectionActive = true
+        updateSumButtons()
+        renderTable()
+        Toast.makeText(this, "Toca otras celdas y pulsa + para ver la suma.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleSumCell(ref: CellRef) {
+        val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
+        if (ref in sumCells) {
+            sumCells.remove(ref)
+        } else if (BoxQuantity.parse(value) != null) {
+            sumCells.add(ref)
+        } else {
+            Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
+            return
+        }
+        renderTable()
+    }
+
+    private fun handleSumButton() {
+        val table = current ?: return
+        if (sumCells.isEmpty()) {
+            Toast.makeText(this, "Selecciona al menos una celda.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        var total = BigDecimal.ZERO
+        for (ref in sumCells) {
+            val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column)
+            val quantity = value?.let(BoxQuantity::parse)
+            if (quantity == null) {
+                Toast.makeText(this, "No se puede sumar una celda seleccionada.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            total = total.add(quantity)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Suma de Nro Cajas")
+            .setMessage("Total: ${total.stripTrailingZeros().toPlainString()}\nCeldas seleccionadas: ${sumCells.size}")
+            .setNegativeButton("Seguir seleccionando", null)
+            .setPositiveButton("Terminar") { _, _ -> clearSumSelection() }
+            .show()
+    }
+
+    private fun clearSumSelection(render: Boolean = true) {
+        sumCells.clear()
+        sumSelectionActive = false
+        updateSumButtons()
+        if (render) renderTable()
+    }
+
+    private fun updateSumButtons() {
+        val visible = sumCells.isNotEmpty() || sumSelectionActive
+        if (::sumButton.isInitialized) sumButton.visibility = if (visible) View.VISIBLE else View.GONE
+        if (::cancelSumButton.isInitialized) cancelSumButton.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    private fun styledCellText(
+        value: String,
+        isPainted: Boolean,
+        searchTerms: List<String>,
+        activeSearch: Boolean,
+    ): CharSequence {
+        val marker = if (isPainted) "✓ " else ""
+        val result = SpannableString(marker + value.ifBlank { " " })
+        if (isPainted) {
+            result.setSpan(
+                ForegroundColorSpan(themed(Color.rgb(0, 121, 107), Color.rgb(144, 239, 209))),
+                0,
+                1,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+            result.setSpan(StyleSpan(Typeface.BOLD), 0, 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        if (searchTerms.isEmpty() || value.isEmpty()) return result
+
+        val normalized = StringBuilder()
+        val originalStarts = mutableListOf<Int>()
+        val originalEnds = mutableListOf<Int>()
+        var originalIndex = 0
+        while (originalIndex < value.length) {
+            val codePoint = value.codePointAt(originalIndex)
+            val originalEnd = originalIndex + Character.charCount(codePoint)
+            val normalizedCodePoint = normalize(String(Character.toChars(codePoint)))
+            for (character in normalizedCodePoint) {
+                normalized.append(character)
+                originalStarts += originalIndex
+                originalEnds += originalEnd
+            }
+            originalIndex = originalEnd
+        }
+
+        val normalizedValue = normalized.toString()
+        for (term in searchTerms.distinct()) {
+            var start = normalizedValue.indexOf(term)
+            while (start >= 0) {
+                val endIndex = start + term.length - 1
+                if (endIndex < originalEnds.size) {
+                    val spanStart = marker.length + originalStarts[start]
+                    val spanEnd = marker.length + originalEnds[endIndex]
+                    result.setSpan(
+                        BackgroundColorSpan(
+                            if (activeSearch) Color.rgb(255, 235, 59) else Color.rgb(135, 206, 250),
+                        ),
+                        spanStart,
+                        spanEnd,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                    if (activeSearch || darkTheme) {
+                        result.setSpan(
+                            ForegroundColorSpan(Color.rgb(24, 54, 84)),
+                            spanStart,
+                            spanEnd,
+                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                        result.setSpan(
+                            StyleSpan(Typeface.BOLD),
+                            spanStart,
+                            spanEnd,
+                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                    }
+                }
+                start = normalizedValue.indexOf(term, start + term.length)
+            }
+        }
+        return result
+    }
+
+    private fun editShortage(ref: CellRef) {
+        val table = current ?: return
+        val boxColumn = table.headers.indexOf("Nro Cajas")
+        val limit = table.rows[ref.row].getOrNull(boxColumn)?.let(BoxQuantity::parse)
+        if (limit == null) {
+            Toast.makeText(this, "No se puede determinar el número de cajas de esta fila.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(table.rows[ref.row][ref.column])
+            setSelection(text.length)
+            hint = "Deja vacío para borrar"
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Faltantes")
+            .setMessage("Ingresa un número entre 0 y ${limit.stripTrailingZeros().toPlainString()}.")
+            .setView(input)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().trim()
+                val number = if (value.isEmpty()) null else value.replace(',', '.').toBigDecimalOrNull()
+                when {
+                    value.isNotEmpty() && (number == null || number.signum() < 0) ->
+                        input.error = "Ingresa un número válido, igual o mayor que 0."
+                    number != null && number > limit ->
+                        input.error = "No puede ser mayor que Nro Cajas."
+                    else -> {
+                        table.setCell(ref.row, ref.column, value)
+                        dialog.dismiss()
+                        if (current === table) {
+                            recalculateMatches()
+                            renderTable()
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmCell(ref: CellRef) {
+        val table = current ?: return
+        val cellText = table.rows[ref.row][ref.column]
+        val value = cellText.ifBlank { "(vacía)" }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(table.headers[ref.column])
+        if (ref in table.painted) {
+            builder
+                .setMessage(value)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Quitar marca") { _, _ ->
+                    table.painted.remove(ref)
+                    val remaining = table.history.map { it - ref }.filter { it.isNotEmpty() }
+                    table.history.clear()
+                    remaining.forEach(table.history::addLast)
+                    renderTable()
+                }
+        } else {
+            builder
+                .setMessage("$value\n\n¿Quieres dejar esta celda marcada?")
+                .setNegativeButton("No", null)
+                .setPositiveButton("Mantener marcada") { _, _ ->
+                    table.painted.add(ref)
+                    table.history.addLast(setOf(ref))
+                    renderTable()
+                }
+        }
+        if (cellText.isNotBlank()) {
+            builder.setNeutralButton("Copiar") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText(table.headers[ref.column], cellText))
+                Toast.makeText(this, "Texto copiado.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        builder.show().findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
+    }
+
+    private fun confirmMatches() {
+        val table = current ?: return
+        val newMarks = matches.toSet() - table.painted
+        if (newMarks.isEmpty()) {
+            Toast.makeText(this, "No hay coincidencias nuevas para marcar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Marcar resultados")
+            .setMessage("¿Mantener marcadas ${newMarks.size} celdas encontradas?")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Marcar") { _, _ ->
+                table.painted.addAll(newMarks)
+                table.history.addLast(newMarks)
+                renderTable()
+            }
+            .show()
+    }
+
+    private fun undo() {
+        val table = current ?: return
+        while (table.history.isNotEmpty()) {
+            val last = table.history.removeLast()
+            val changed = table.painted.removeAll(last)
+            if (changed) {
+                renderTable()
+                return
+            }
+        }
+        Toast.makeText(this, "No hay marcas recientes que deshacer.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun chooseWhatToClear() {
+        val table = current ?: return
+        AlertDialog.Builder(this)
+            .setTitle("¿Qué deseas borrar?")
+            .setItems(arrayOf("Celdas marcadas", "Datos de Faltantes")) { _, choice ->
+                when (choice) {
+                    0 -> clearPainted(table)
+                    1 -> clearShortages(table)
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun clearPainted(table: PdfTable) {
+        if (table.painted.isEmpty()) {
+            Toast.makeText(this, "No hay celdas marcadas en esta tabla.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Borrar marcas")
+            .setMessage("Se quitarán ${table.painted.size} marcas de esta tabla.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Borrar") { _, _ ->
+                table.painted.clear()
+                table.history.clear()
+                if (current === table) renderTable()
+            }
+            .show()
+    }
+
+    private fun clearShortages(table: PdfTable) {
+        val column = table.headers.indexOf("Faltantes")
+        val rows = if (column < 0) emptyList() else table.rows.indices.filter {
+            table.rows[it].getOrElse(column) { "" }.isNotBlank()
+        }
+        if (rows.isEmpty()) {
+            Toast.makeText(this, "No hay datos de Faltantes en esta tabla.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Borrar Faltantes")
+            .setMessage("Se borrarán los datos de Faltantes de ${rows.size} filas de esta tabla.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Borrar") { _, _ ->
+                rows.forEach { table.setCell(it, column, "") }
+                if (current === table) {
+                    recalculateMatches()
+                    renderTable()
+                }
+            }
+            .show()
+    }
+
+    companion object {
+        private const val REQUEST_OPEN = 10
+        private const val REQUEST_BARCODE_IMAGE = 11
+        private const val REQUEST_TEXT_CAMERA = 12
+        private const val REQUEST_TEXT_IMAGE = 13
+        private const val STATE_BARCODE_IMAGE_FORMAT = "barcode_image_format"
+        private const val STATE_TEXT_PHOTO_NAME = "text_photo_name"
+        private const val SEARCH_DEBOUNCE_MS = 180L
+        private val HEADER_BG = Color.rgb(38, 57, 82)
+        private val BORDER = Color.rgb(222, 228, 235)
+        private val ALTERNATE_BG = Color.rgb(247, 249, 252)
+        private val PAINTED_BG = Color.rgb(255, 190, 110)
+    }
+}

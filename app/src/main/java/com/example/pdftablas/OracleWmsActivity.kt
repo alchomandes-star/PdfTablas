@@ -1,0 +1,1414 @@
+package com.example.pdftablas
+
+import com.example.pdftablas.OracleScripts.DEBUG_DUMP_SCRIPT
+import com.example.pdftablas.OracleScripts.OPEN_MENU_SCRIPT
+import com.example.pdftablas.OracleScripts.CLICK_CARTONES_SCRIPT
+import com.example.pdftablas.OracleScripts.CARTONES_PAGE_SCRIPT
+import com.example.pdftablas.OracleScripts.FILTER_PANEL_READY_SCRIPT
+import com.example.pdftablas.OracleScripts.CLEAR_FILTERS_SCRIPT
+import com.example.pdftablas.OracleScripts.OPEN_FILTERS_SCRIPT
+import com.example.pdftablas.OracleScripts.FILL_LPN_SCRIPT_TEMPLATE
+import com.example.pdftablas.OracleScripts.CLICK_SEARCH_SCRIPT
+import com.example.pdftablas.OracleScripts.FIND_ROWS_SCRIPT_TEMPLATE
+import com.example.pdftablas.OracleScripts.PREPARE_CSV_EXPORT_SCRIPT
+import com.example.pdftablas.OracleScripts.OPEN_CSV_EXPORT_MENU_SCRIPT
+import com.example.pdftablas.OracleScripts.CLICK_EXPORT_CSV_SCRIPT
+import com.example.pdftablas.OracleScripts.ACCEPT_CSV_EXPORT_SCRIPT
+import com.example.pdftablas.OracleScripts.FIND_NEW_CSV_DOWNLOAD_SCRIPT
+import com.example.pdftablas.OracleScripts.CLICK_CSV_DOWNLOAD_SCRIPT_TEMPLATE
+import com.example.pdftablas.OracleScripts.SELECT_FIRST_RESULT_VALUE_SCRIPT_TEMPLATE
+import com.example.pdftablas.OracleScripts.DOWNLOAD_WINDOW_BRIDGE_SCRIPT
+import com.example.pdftablas.OracleScripts.CLICK_PACKING_LIST_SCRIPT
+import android.annotation.TargetApi
+import android.app.DownloadManager
+import android.content.Context
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.Gravity
+import android.view.ContextThemeWrapper
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.DownloadListener
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import org.json.JSONException
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Automatiza Oracle WMS dentro de un WebView:
+ * pestaña Cartones -> limpiar filtros -> buscar por Nro LPN.
+ */
+class OracleWmsView(
+    private val host: MainActivity,
+    private val showOracle: () -> Unit,
+    private val hideOracle: () -> Unit,
+    private val reportStatus: (String) -> Unit,
+    private val onRunningChanged: (RunningSearch?) -> Unit,
+    private val onNewSearch: () -> Unit,
+    private val openDocument: (Uri, String?) -> Unit,
+) : FrameLayout(host) {
+    private lateinit var webView: WebView
+    private lateinit var lpnInput: EditText
+    private lateinit var searchButton: ImageButton
+    private lateinit var clearLpnButton: Button
+    private lateinit var status: TextView
+    private lateinit var chromeRoot: LinearLayout
+    private lateinit var homeButton: Button
+    private lateinit var lpnField: FrameLayout
+    private lateinit var viewModeButton: Button
+    private val chromeIcons = mutableListOf<ImageButton>()
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val appPreferences = AppPreferences(host)
+    private var desktopView = appPreferences.oracleDesktopView
+    private var mobileUserAgent = ""
+    private var flowId = 0
+    private var running = false
+    enum class DocumentType { CSV, PDF }
+    data class RunningSearch(val lpn: String, val format: DocumentType)
+    private var documentType = DocumentType.CSV
+    private var currentLpn = ""
+    private var pendingDownloadId: Long? = null
+    private var pendingDownloadMimeType = "application/pdf"
+    private var downloadAttempts = 0
+    private var awaitingDownloadStart = false
+    private var expectedCsvUrl: String? = null
+    private var packingListActionPending = false
+    private var oraclePageLoaded = false
+    private var oraclePageLoadFailed = false
+    private var waitingForOracleLoad = false
+    private var loginPromptShown = false
+    private var currentPageScale: Float? = null
+    private var initialPageScale: Float? = null
+    private var initialPageWidth = 0
+    private var pageGeneration = 0
+    val isBusy: Boolean get() = running || pendingDownloadId != null
+    val needsLogin: Boolean get() = loginPromptShown
+
+    private val sessionCheck = Runnable {
+        if (running && waitingForOracleLoad && oraclePageLoaded) checkOracleSession(flowId)
+    }
+
+    private val downloadStartTimeout = Runnable {
+        if (running && awaitingDownloadStart && pendingDownloadId == null) {
+            endFlow("Oracle no inició la descarga después del clic único.")
+        }
+    }
+
+    private val downloadPoll = object : Runnable {
+        override fun run() {
+            pollDownload()
+        }
+    }
+
+    private val oracleLoadRetry = Runnable {
+        if (running && waitingForOracleLoad && oraclePageLoadFailed) {
+            status.text = "Reintentando cargar Oracle..."
+            webView.reload()
+        }
+    }
+
+    private val downloadListener = DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+        onDownloadRequested(url, userAgent, contentDisposition, mimeType)
+    }
+
+    init {
+        buildUi()
+        configureWebView()
+        webView.loadUrl(WMS_URL)
+    }
+
+    fun destroy() {
+        flowId++
+        pageGeneration++
+        running = false
+        pendingDownloadId?.let {
+            (host.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(it)
+        }
+        handler.removeCallbacksAndMessages(null)
+        webView.stopLoading()
+        webView.destroy()
+    }
+
+    // ---------------------------------------------------------------- UI
+
+    private fun buildUi() {
+        val root = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(245, 247, 250))
+            isClickable = true
+        }
+        chromeRoot = root
+
+        val heading = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        homeButton = Button(host).apply {
+            text = "Oracle WMS"
+            textSize = 17f
+            isAllCaps = false
+            setTextColor(Color.rgb(24, 38, 58))
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(8), 0, dp(8), 0)
+            contentDescription = "Abrir página principal de Oracle WMS"
+            setOnClickListener { openOracleHome() }
+        }
+        heading.addView(homeButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+        heading.addView(View(host), LinearLayout.LayoutParams(0, dp(40), 1f))
+        viewModeButton = Button(host).apply {
+            textSize = 10f
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { toggleViewMode() }
+        }
+        updateViewModeButton()
+        heading.addView(viewModeButton, LinearLayout.LayoutParams(dp(48), dp(40)))
+        heading.addView(makeIconButton(android.R.drawable.ic_popup_sync, "Recargar página") {
+            reloadOraclePage()
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        heading.addView(makeIconButton(android.R.drawable.ic_menu_zoom, "Restablecer zoom de Oracle") {
+            resetOracleZoom()
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        heading.addView(makeIconButton(android.R.drawable.ic_menu_revert, "Volver") {
+            returnToMain()
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        root.addView(heading)
+
+        val controls = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        lpnInput = EditText(host).apply {
+            hint = "Código LPN"
+            isSingleLine = true
+            textSize = 14f
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(10), 0, dp(34), 0)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnEditorActionListener { _, _, _ ->
+                startLpnSearch()
+                true
+            }
+        }
+        lpnField = FrameLayout(host).apply {
+            setBackgroundColor(Color.WHITE)
+            addView(lpnInput, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+        }
+        clearLpnButton = Button(host).apply {
+            text = "X"
+            textSize = 14f
+            setTextColor(Color.rgb(70, 80, 95))
+            setBackgroundColor(Color.TRANSPARENT)
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(0, 0, 0, 0)
+            contentDescription = "Borrar LPN"
+            setOnClickListener { clearLpn() }
+        }
+        val lpnActions = LinearLayout(host).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(clearLpnButton, LinearLayout.LayoutParams(dp(34), ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        lpnField.addView(lpnActions, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.END or Gravity.CENTER_VERTICAL,
+        ))
+        controls.addView(lpnField, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+            marginEnd = dp(6)
+        })
+        fun addScanButton(icon: Int, description: String, onClick: () -> Unit) {
+            controls.addView(ImageButton(host).apply {
+                setImageResource(icon)
+                chromeIcons.add(this)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                setBackgroundColor(Color.TRANSPARENT)
+                contentDescription = description
+                setOnClickListener { onClick() }
+            }, LinearLayout.LayoutParams(dp(36), dp(44)))
+        }
+        addScanButton(R.drawable.ic_camera_scan, "Escanear LPN para Oracle WMS") {
+            host.startBarcodeCameraSearch()
+        }
+        addScanButton(R.drawable.ic_gallery_scan, "Buscar LPN desde una imagen") {
+            host.startBarcodeGallerySearch()
+        }
+        addScanButton(R.drawable.ic_text_scan, "Buscar LPN desde texto") {
+            host.chooseTextImageSource()
+        }
+        searchButton = ImageButton(host).apply {
+            setImageResource(R.drawable.ic_buscar_lpn)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = LABEL_SEARCH
+            setOnClickListener {
+                if (running) cancelSearch()
+                else host.chooseLpnFormat { format -> startLpnSearch(format) }
+            }
+        }
+        controls.addView(searchButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        root.addView(controls)
+
+        status = TextView(host).apply {
+            text = "Inicia sesión en Oracle WMS. La página oficial se abre aquí."
+            textSize = 12f
+            setTextColor(Color.rgb(78, 94, 112))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        root.addView(status, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        webView = WebView(host)
+        root.addView(webView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
+        addView(root, LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        applyTheme()
+    }
+
+    fun applyTheme() {
+        val style = if (host.darkTheme) android.R.style.Theme_Material_NoActionBar
+        else android.R.style.Theme_Material_Light_NoActionBar
+        val themedContext = ContextThemeWrapper(host.applicationContext, style)
+        val defaultInput = EditText(themedContext)
+        chromeRoot.setBackgroundColor(host.themeBackgroundColor)
+        homeButton.background = Button(themedContext).background
+        homeButton.setTextColor(host.themed(Color.rgb(24, 38, 58), host.themeTextColor))
+        viewModeButton.background = Button(themedContext).background
+        viewModeButton.setTextColor(host.themeTextColor)
+        lpnField.setBackgroundColor(host.themeSurfaceColor)
+        lpnInput.setTextColor(defaultInput.textColors)
+        lpnInput.setHintTextColor(defaultInput.hintTextColors)
+        clearLpnButton.setTextColor(host.themed(Color.rgb(70, 80, 95), host.themeTextColor))
+        status.setTextColor(host.themeMutedColor)
+        chromeIcons.forEach { it.setColorFilter(host.themeIconColor) }
+    }
+
+    private val WIDE_VIEWPORT_SCRIPT: String get() = """(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=$wideViewportWidth');})();"""
+
+    /** Fija la escala de la página para que Oracle no haga zoom al tocar una celda. */
+    private fun lockZoomScript(): String {
+        val viewWidth = webView.width / resources.displayMetrics.density
+        return """(function(){
+            var vw = $viewWidth;
+            if (!(vw > 0)) return 'sin-tamano';
+            var m = document.querySelector('meta[name=viewport]');
+            if (!m) {
+                m = document.createElement('meta');
+                m.name = 'viewport';
+                (document.head || document.documentElement).appendChild(m);
+            }
+            var c = m.getAttribute('content') || '';
+            var w = /width\s*=\s*(\d+)/i.exec(c);
+            var device = /width\s*=\s*device-width/i.test(c);
+            var width = device ? vw : (w ? parseInt(w[1], 10) : (document.documentElement.clientWidth || 980));
+            var s = (vw / width).toFixed(4);
+            m.setAttribute('content', 'width=' + (device ? 'device-width' : width) +
+                ', initial-scale=' + s + ', minimum-scale=' + s + ', maximum-scale=' + s + ', user-scalable=no');
+            return 'ok ' + s;
+        })();"""
+    }
+
+    @Suppress("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        webView.settings.apply {
+            mobileUserAgent = userAgentString
+            if (desktopView) userAgentString = DESKTOP_USER_AGENT
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            allowFileAccess = false
+            allowContentAccess = false
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                pageGeneration++
+                initialPageScale = null
+                currentPageScale = null
+                oraclePageLoaded = false
+                oraclePageLoadFailed = false
+            }
+
+            override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+                super.onScaleChanged(view, oldScale, newScale)
+                currentPageScale = newScale
+            }
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest,
+            ): Boolean {
+                return request.url.scheme != "https"
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                view.evaluateJavascript(DOWNLOAD_WINDOW_BRIDGE_SCRIPT, null)
+                if (isWideScreen()) view.evaluateJavascript(WIDE_VIEWPORT_SCRIPT, null)
+                view.evaluateJavascript(lockZoomScript(), null)
+                oraclePageLoaded = true
+                oraclePageLoadFailed = false
+                val generation = pageGeneration
+                view.postDelayed({ logViewportDiagnostics() }, 1200L)
+                view.postDelayed({
+                    if (generation == pageGeneration && oraclePageLoaded && view.width > 0) {
+                        @Suppress("DEPRECATION")
+                        val scale = currentPageScale ?: view.scale
+                        if (scale > 0f) {
+                            currentPageScale = scale
+                            initialPageScale = scale
+                            initialPageWidth = view.width
+                        }
+                    }
+                }, 800L)
+                handler.removeCallbacks(oracleLoadRetry)
+                if (running && waitingForOracleLoad) {
+                    handler.removeCallbacks(sessionCheck)
+                    checkOracleSession(flowId)
+                    return
+                }
+                if (!running && pendingDownloadId == null) {
+                    status.text = "Página Oracle cargada. Inicia sesión si hace falta y luego ingresa un LPN."
+                }
+            }
+
+            @TargetApi(Build.VERSION_CODES.M)
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError,
+            ) {
+                if (request.isForMainFrame) {
+                    Log.w(TAG, "Error de red: ${error.description}")
+                    oraclePageLoaded = false
+                    oraclePageLoadFailed = true
+                    if (running && waitingForOracleLoad) {
+                        status.text = "Oracle no cargó; esperaré e intentaré de nuevo."
+                        reportStatus(status.text.toString())
+                        handler.removeCallbacks(oracleLoadRetry)
+                        handler.postDelayed(oracleLoadRetry, ORACLE_LOAD_RETRY_DELAY_MS)
+                    } else if (running) {
+                        endFlow("Error de red al cargar Oracle: ${error.description}")
+                    } else {
+                        status.text = "Error de red: ${error.description}"
+                    }
+                }
+            }
+
+            @TargetApi(Build.VERSION_CODES.O)
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                endFlow("El visor de Oracle se cerró inesperadamente. Reinicia la app.")
+                return true // evita que la app se caiga
+            }
+        }
+        webView.setDownloadListener(downloadListener)
+        webView.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft && oraclePageLoaded) {
+                webView.evaluateJavascript(lockZoomScript(), null)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Control del flujo
+
+    private fun isCurrent(id: Int) = running && id == flowId
+
+    private fun setRunningUi(value: Boolean) {
+        searchButton.setImageResource(
+            if (value) android.R.drawable.ic_menu_close_clear_cancel else R.drawable.ic_buscar_lpn,
+        )
+        searchButton.contentDescription = if (value) LABEL_CANCEL else LABEL_SEARCH
+        clearLpnButton.isEnabled = !value
+        onRunningChanged(if (value) RunningSearch(currentLpn, documentType) else null)
+    }
+
+    private fun clearLpn() {
+        if (running || pendingDownloadId != null) return
+        lpnInput.text.clear()
+        status.text = "Ingresa un LPN."
+    }
+
+    fun scanAndSearch(format: DocumentType) {
+        scanLpn(true, format)
+    }
+
+    fun searchScannedValue(value: String, format: DocumentType) {
+        applyScannedValue(value, null, true, format)
+    }
+
+    fun cancelSearch() {
+        if (!running) return
+        onNewSearch()
+        endFlow("Proceso cancelado.")
+    }
+
+    private fun scanLpn(searchAfterScan: Boolean, format: DocumentType = DocumentType.CSV) {
+        if (!searchAfterScan && isBusy) {
+            reportStatus("Ya hay una búsqueda de Oracle en curso.")
+            return
+        }
+        hideKeyboard()
+        status.text = "Escanea un código de barras o QR..."
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
+            .build()
+        GmsBarcodeScanning.getClient(host, options).startScan()
+            .addOnSuccessListener { barcode ->
+                Log.d(TAG, "Código detectado por el escáner (formato ${barcode.format}).")
+                host.runOnUiThread {
+                    if (!host.isFinishing && !host.isDestroyed) {
+                        applyScannedBarcode(barcode, searchAfterScan, format)
+                    }
+                }
+            }
+            .addOnCanceledListener {
+                host.runOnUiThread {
+                    if (!host.isFinishing && !host.isDestroyed) status.text = "Escaneo cancelado."
+                }
+            }
+            .addOnFailureListener { error ->
+                Log.e(TAG, "No se pudo abrir el escáner de códigos", error)
+                host.runOnUiThread {
+                    if (!host.isFinishing && !host.isDestroyed) {
+                        status.text = "No se pudo abrir el escáner: " +
+                                (error.localizedMessage ?: "error desconocido")
+                        reportStatus(status.text.toString())
+                    }
+                }
+            }
+    }
+
+    private fun applyScannedBarcode(
+        barcode: Barcode,
+        searchAfterScan: Boolean,
+        format: DocumentType,
+    ) {
+        applyScannedValue(barcode.rawValue, barcode.displayValue, searchAfterScan, format)
+    }
+
+    private fun applyScannedValue(
+        rawValue: String?,
+        displayValue: String?,
+        searchAfterScan: Boolean,
+        format: DocumentType,
+    ) {
+        val value = (rawValue?.trim()?.takeIf(String::isNotEmpty)
+            ?: displayValue?.trim()?.takeIf(String::isNotEmpty))
+            ?.trimEnd(',')?.trim()?.takeIf(String::isNotEmpty)
+        if (value == null) {
+            status.text = "Se detectó el código, pero no contiene texto legible."
+            reportStatus(status.text.toString())
+            return
+        }
+        if (searchAfterScan && isBusy) {
+            endFlow(null)
+            oraclePageLoaded = false
+            oraclePageLoadFailed = false
+            webView.stopLoading()
+            webView.loadUrl(WMS_URL)
+        }
+        lpnInput.setText(value)
+        lpnInput.setSelection(lpnInput.text.length)
+        status.text = "Código escaneado."
+        if (searchAfterScan) startLpnSearch(format)
+    }
+
+    /** Termina (o cancela) cualquier proceso en curso e invalida todos los callbacks pendientes. */
+    private fun endFlow(message: String?) {
+        flowId++
+        running = false
+        waitingForOracleLoad = false
+        loginPromptShown = false
+        awaitingDownloadStart = false
+        expectedCsvUrl = null
+        packingListActionPending = false
+        handler.removeCallbacks(downloadPoll)
+        handler.removeCallbacks(downloadStartTimeout)
+        handler.removeCallbacks(oracleLoadRetry)
+        handler.removeCallbacks(sessionCheck)
+        pendingDownloadId?.let { id ->
+            try {
+                (host.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(id)
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "No se pudo cancelar la descarga anterior.", error)
+                reportStatus("No se pudo cancelar la descarga anterior.")
+            }
+        }
+        pendingDownloadId = null
+        setRunningUi(false)
+        if (message != null) {
+            status.text = message
+            reportStatus(message)
+        }
+    }
+
+    private fun fail(id: Int, message: String) {
+        if (!isCurrent(id)) return
+        Log.w(TAG, "FALLO: $message")
+        dumpUi()
+        endFlow(message)
+        status.text = "$message [$viewportDiagnostics]"
+    }
+
+    private var viewportDiagnostics = "sin datos"
+    private val wideViewportWidth: Int get() = 1280
+
+    private fun isWideScreen(): Boolean {
+        val metrics = host.resources.displayMetrics
+        return host.resources.configuration.smallestScreenWidthDp >= 600 ||
+                metrics.widthPixels / metrics.density >= 560f
+    }
+
+    private fun logViewportDiagnostics() {
+        webView.evaluateJavascript("(function(){return innerWidth+'x'+innerHeight+'@'+devicePixelRatio;})()") { raw ->
+            @Suppress("DEPRECATION")
+            val scale = currentPageScale ?: webView.scale
+            viewportDiagnostics = "css=${decodeJs(raw)} escala=$scale vista=${webView.width}x${webView.height}"
+            Log.d(TAG, "Viewport Oracle: $viewportDiagnostics")
+        }
+    }
+
+    /**
+     * Ejecuta [script] hasta que [accept] lo apruebe, con [maxAttempts] intentos separados por [intervalMs].
+     * [onMiss] se llama tras cada intento fallido (útil para acciones de apoyo como abrir un panel).
+     */
+    private fun retryScript(
+        id: Int,
+        step: String,
+        script: String,
+        maxAttempts: Int,
+        intervalMs: Long,
+        failMessage: String,
+        onMiss: ((attempt: Int, result: String?) -> Unit)? = null,
+        accept: (String?) -> Boolean,
+        onDone: () -> Unit,
+    ) {
+        val runner = object : Runnable {
+            var attempt = 0
+            override fun run() {
+                if (!isCurrent(id)) return
+                webView.evaluateJavascript(script) { raw ->
+                    if (!isCurrent(id)) return@evaluateJavascript
+                    val result = decodeJs(raw)
+                    Log.d(TAG, "$step #$attempt -> $result")
+                    if (accept(result)) {
+                        onDone()
+                        return@evaluateJavascript
+                    }
+                    attempt++
+                    if (attempt >= maxAttempts) {
+                        val detail = result?.takeIf {
+                            it.isNotBlank() && it.length < 120 && !it.startsWith("advance|")
+                        }
+                        fail(id, if (detail != null) "$failMessage ($detail)" else failMessage)
+                    } else {
+                        onMiss?.invoke(attempt, result)
+                        handler.postDelayed(this, intervalMs)
+                    }
+                }
+            }
+        }
+        runner.run()
+    }
+
+    private fun startLpnSearch(format: DocumentType = DocumentType.CSV) {
+        if (running) {
+            cancelSearch()
+            return
+        }
+        val lpn = lpnInput.text.toString().trim().trimEnd(',').trim()
+        if (lpn.isEmpty()) {
+            status.text = "Ingresa un LPN."
+            return
+        }
+        if (pendingDownloadId != null) {
+            status.text = "Espera a que termine la descarga actual."
+            return
+        }
+        hideKeyboard()
+        lpnInput.setText("$lpn,")
+        currentLpn = lpn
+        documentType = format
+        onNewSearch()
+        running = true
+        flowId++
+        setRunningUi(true)
+        hideOracle()
+        waitingForOracleLoad = true
+        if (oraclePageLoaded) {
+            checkOracleSession(flowId)
+        } else {
+            status.text = "Esperando que Oracle termine de cargar..."
+            if (oraclePageLoadFailed) {
+                handler.removeCallbacks(oracleLoadRetry)
+                handler.postDelayed(oracleLoadRetry, ORACLE_LOAD_RETRY_DELAY_MS)
+            }
+        }
+    }
+
+    private fun checkOracleSession(id: Int) {
+        if (!isCurrent(id) || !waitingForOracleLoad || !oraclePageLoaded) return
+        webView.evaluateJavascript(
+            """(function() {
+                var fields = document.querySelectorAll('input[type="password"]');
+                return Array.prototype.some.call(fields, function(field) {
+                    return field.getClientRects().length > 0;
+                });
+            })()""",
+        ) { raw ->
+            if (!isCurrent(id) || !waitingForOracleLoad || !oraclePageLoaded) return@evaluateJavascript
+            if (decodeJs(raw) == "true") {
+                if (!loginPromptShown) {
+                    loginPromptShown = true
+                    status.text = "Inicia sesión para continuar la búsqueda."
+                    reportStatus(status.text.toString())
+                    showOracle()
+                }
+                handler.removeCallbacks(sessionCheck)
+                handler.postDelayed(sessionCheck, 1000L)
+            } else {
+                waitingForOracleLoad = false
+                if (loginPromptShown) hideOracle()
+                loginPromptShown = false
+                resetZoomBeforeSearch(id)
+            }
+        }
+    }
+
+    private fun returnToMain() {
+        hideOracle()
+    }
+
+    private fun updateViewModeButton() {
+        viewModeButton.text = if (desktopView) "PC" else "Móvil"
+        viewModeButton.contentDescription =
+            if (desktopView) "Vista de PC activa. Cambiar a vista móvil"
+            else "Vista móvil activa. Cambiar a vista de PC"
+    }
+
+    private fun toggleViewMode() {
+        if (isBusy) {
+            reportStatus("Espera a que termine la búsqueda o descarga para cambiar la vista.")
+            return
+        }
+        desktopView = !desktopView
+        appPreferences.oracleDesktopView = desktopView
+        updateViewModeButton()
+        oraclePageLoaded = false
+        oraclePageLoadFailed = false
+        waitingForOracleLoad = false
+        status.text = if (desktopView) "Cambiando a vista de PC..." else "Cambiando a vista móvil..."
+        val hasPage = webView.url != null
+        webView.settings.userAgentString = if (desktopView) DESKTOP_USER_AGENT else mobileUserAgent
+        if (!hasPage) webView.loadUrl(WMS_URL)
+    }
+
+    private fun openOracleHome() {
+        if (isBusy && !(running && waitingForOracleLoad && pendingDownloadId == null)) {
+            reportStatus("Espera a que termine la búsqueda o descarga antes de abrir Oracle.")
+            return
+        }
+        oraclePageLoaded = false
+        oraclePageLoadFailed = false
+        webView.stopLoading()
+        webView.loadUrl(WMS_URL)
+    }
+
+    private fun reloadOraclePage() {
+        if (pendingDownloadId != null) {
+            status.text = "Espera a que termine la descarga antes de recargar."
+            return
+        }
+        if (running) endFlow("Recargando Oracle...")
+        oraclePageLoaded = false
+        oraclePageLoadFailed = false
+        waitingForOracleLoad = false
+        webView.reload()
+    }
+
+    private fun resetOracleZoom() {
+        if (isBusy) {
+            reportStatus("Espera a que termine la búsqueda para restablecer el zoom.")
+            return
+        }
+        applyOracleZoom { result ->
+            when (result) {
+                ZoomResult.READY -> reportStatus("Zoom de Oracle restablecido.")
+                ZoomResult.NOT_READY, ZoomResult.PAGE_CHANGED ->
+                    reportStatus("Espera a que Oracle termine de cargar para restablecer el zoom.")
+                ZoomResult.FAILED -> reportStatus("No se pudo restablecer el zoom de Oracle.")
+            }
+        }
+    }
+
+    private enum class ZoomResult { READY, NOT_READY, PAGE_CHANGED, FAILED }
+
+    private fun applyOracleZoom(onComplete: (ZoomResult) -> Unit) {
+        val initialScale = initialPageScale
+        val currentScale = currentPageScale
+        if (!oraclePageLoaded || initialScale == null || currentScale == null || initialPageWidth <= 0 ||
+            webView.width <= 0 || currentScale <= 0f
+        ) {
+            onComplete(ZoomResult.NOT_READY)
+            return
+        }
+        val generation = pageGeneration
+        val width = webView.width
+        val targetScale = initialScale * webView.width / initialPageWidth
+        val factor = (targetScale / currentScale).coerceIn(0.01f, 100f)
+        if (kotlin.math.abs(factor - 1f) < 0.01f) {
+            onComplete(ZoomResult.READY)
+            return
+        }
+        webView.settings.setSupportZoom(true)
+        try {
+            webView.zoomBy(factor)
+        } finally {
+            webView.settings.setSupportZoom(false)
+        }
+        handler.postDelayed({
+            if (generation != pageGeneration || !oraclePageLoaded) {
+                onComplete(ZoomResult.PAGE_CHANGED)
+            } else if (width != webView.width) {
+                onComplete(ZoomResult.NOT_READY)
+            } else {
+                val actual = currentPageScale
+                onComplete(if (actual != null && kotlin.math.abs(actual / targetScale - 1f) < 0.02f) {
+                    ZoomResult.READY
+                } else {
+                    ZoomResult.FAILED
+                })
+            }
+        }, 500L)
+    }
+
+    private fun resetZoomBeforeSearch(id: Int, attempt: Int = 0) {
+        if (!isCurrent(id)) return
+        if (!oraclePageLoaded) {
+            waitingForOracleLoad = true
+            return
+        }
+        status.text = "Restableciendo el zoom de Oracle..."
+        applyOracleZoom { result ->
+            if (!isCurrent(id)) return@applyOracleZoom
+            when (result) {
+                ZoomResult.READY -> {
+                    Log.d(TAG, "Zoom restablecido antes de buscar el LPN.")
+                    ensureCartonesPage(id)
+                }
+                ZoomResult.PAGE_CHANGED -> {
+                    waitingForOracleLoad = true
+                    if (oraclePageLoaded) checkOracleSession(id)
+                }
+                ZoomResult.NOT_READY -> {
+                    if (attempt >= 60) {
+                        fail(id, "No pude determinar el zoom inicial de Oracle.")
+                    } else {
+                        handler.postDelayed({ resetZoomBeforeSearch(id, attempt + 1) }, 250L)
+                    }
+                }
+                ZoomResult.FAILED -> fail(id, "No pude restablecer el zoom de Oracle.")
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Pasos
+
+    private fun ensureCartonesPage(id: Int) {
+        status.text = "Comprobando la tabla Cartones..."
+        webView.evaluateJavascript(CARTONES_PAGE_SCRIPT) { raw ->
+            if (!isCurrent(id)) return@evaluateJavascript
+            if (decodeJs(raw) == "true") {
+                Log.d(TAG, "La tabla Cartones ya está abierta; reutilizando la página.")
+                openFilters(id)
+            } else {
+                selectCartonesTab(id)
+            }
+        }
+    }
+
+    private fun selectCartonesTab(id: Int) {
+        status.text = "Abriendo el menú..."
+        retryScript(
+            id, "menu", OPEN_MENU_SCRIPT,
+            maxAttempts = 120, intervalMs = 500L,
+            failMessage = "No encontré el menú de Oracle.",
+            accept = { it == "true" },
+        ) {
+            handler.postDelayed({
+                if (!isCurrent(id)) return@postDelayed
+                status.text = "Seleccionando Cartones..."
+                retryScript(
+                    id, "cartones", CLICK_CARTONES_SCRIPT,
+                    maxAttempts = 120, intervalMs = 500L,
+                    failMessage = "No encontré la opción «Cartones» en el menú.",
+                    accept = { it == "true" },
+                ) {
+                    handler.postDelayed({
+                        if (isCurrent(id)) waitForCartonesGrid(id)
+                    }, CARTONES_LOAD_DELAY_MS)
+                }
+            }, MENU_OPEN_DELAY_MS)
+        }
+    }
+
+    private fun waitForCartonesGrid(id: Int) {
+        status.text = "Esperando la tabla Cartones..."
+        retryScript(
+            id, "grid", CARTONES_PAGE_SCRIPT,
+            maxAttempts = 120, intervalMs = 500L,
+            failMessage = "Oracle no abrió la tabla Cartones.",
+            accept = { it == "true" },
+        ) { openFilters(id) }
+    }
+
+    private fun openFilters(id: Int) {
+        status.text = "Comprobando los filtros..."
+        webView.evaluateJavascript(FILTER_PANEL_READY_SCRIPT) { raw ->
+            if (!isCurrent(id)) return@evaluateJavascript
+            if (decodeJs(raw) == "true") {
+                Log.d(TAG, "El panel de filtros ya está abierto.")
+                clearFilters(id)
+            } else {
+                clickFiltersToggle(id)
+            }
+        }
+    }
+
+    private fun clickFiltersToggle(id: Int) {
+        status.text = "Abriendo los filtros..."
+        retryScript(
+            id, "filters", OPEN_FILTERS_SCRIPT,
+            maxAttempts = 14, intervalMs = 300L,
+            failMessage = "No pude encontrar el control para abrir los filtros.",
+            accept = { it == "true" },
+        ) { waitForFilterPanel(id) }
+    }
+
+    private fun waitForFilterPanel(id: Int) {
+        retryScript(
+            id, "filters", FILTER_PANEL_READY_SCRIPT,
+            maxAttempts = 11, intervalMs = 300L,
+            failMessage = "No pude abrir el panel de filtros con la lupa.",
+            accept = { it == "true" },
+        ) { clearFilters(id) }
+    }
+
+    private fun clearFilters(id: Int) {
+        status.text = "Borrando los filtros..."
+        retryScript(
+            id, "clear", CLEAR_FILTERS_SCRIPT,
+            maxAttempts = 9, intervalMs = 250L,
+            failMessage = "No encontré el botón «Borrar» en los filtros.",
+            accept = { it == "ok" },
+        ) {
+            handler.postDelayed({
+                if (isCurrent(id)) fillLpn(id)
+            }, FILTER_ACTION_DELAY_MS)
+        }
+    }
+
+    private fun fillLpn(id: Int) {
+        status.text = "Escribiendo el LPN en el filtro..."
+        val script = FILL_LPN_SCRIPT_TEMPLATE.replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
+        retryScript(
+            id, "fill", script,
+            maxAttempts = 35, intervalMs = 400L,
+            failMessage = "No encontré el filtro «Nro LPN».",
+            accept = { it == "ok" },
+        ) { clickSearch(id) }
+    }
+
+    private fun clickSearch(id: Int) {
+        status.text = "Pulsando Buscar..."
+        retryScript(
+            id, "search", CLICK_SEARCH_SCRIPT,
+            maxAttempts = 11, intervalMs = 300L,
+            failMessage = "No encontré el botón «Buscar» junto al filtro Nro LPN.",
+            accept = { it == "ok" },
+        ) {
+            status.text = "Esperando que cargue la tabla..."
+            handler.postDelayed({
+                if (isCurrent(id)) pollForRows(id)
+            }, SEARCH_RESULTS_SETTLE_DELAY_MS)
+        }
+    }
+
+    private fun pollForRows(id: Int) {
+        status.text = "Buscando resultados en Cartones..."
+        val script = FIND_ROWS_SCRIPT_TEMPLATE.replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
+        retryScript(
+            id, "rows", script,
+            maxAttempts = 54, intervalMs = 600L,
+            failMessage = "No vi filas para ese LPN. Revisa los filtros obligatorios en Oracle.",
+            onMiss = { attempt, _ ->
+                // Si Oracle ignoró el primer clic, se pulsa Buscar de nuevo.
+                if (attempt == 19 || attempt == 37) {
+                    webView.evaluateJavascript(CLICK_SEARCH_SCRIPT, null)
+                }
+            },
+            accept = { (it?.toIntOrNull() ?: -1) > 0 },
+        ) {
+            if (documentType == DocumentType.PDF) selectFirstResultValue(id)
+            else openExportMenu(id)
+        }
+    }
+
+    private fun openExportMenu(id: Int) {
+        status.text = "Abriendo exportación..."
+        webView.evaluateJavascript(PREPARE_CSV_EXPORT_SCRIPT) { raw ->
+            if (!isCurrent(id)) return@evaluateJavascript
+            if (decodeJs(raw) != "ok") {
+                fail(id, "No encontré la tabla Cartones para exportar.")
+                return@evaluateJavascript
+            }
+            retryScript(
+                id, "export-menu", OPEN_CSV_EXPORT_MENU_SCRIPT,
+                maxAttempts = 30, intervalMs = 350L,
+                failMessage = "No encontré el botón «Exportar» de Cartones.",
+                onMiss = { attempt, result ->
+                    val parts = result?.split('|')
+                    if ((attempt == 1 || attempt % 6 == 0) &&
+                        parts?.firstOrNull() == "tap" && parts.size == 5
+                    ) {
+                        val x = parts[1].toFloatOrNull()
+                        val y = parts[2].toFloatOrNull()
+                        val width = parts[3].toFloatOrNull()
+                        val height = parts[4].toFloatOrNull()
+                        if (x != null && y != null && width != null && height != null) {
+                            tapWebViewAtCss(x, y, width, height)
+                        }
+                    }
+                },
+                accept = { it == "open" },
+            ) { clickExportCsv(id) }
+        }
+    }
+
+    private fun clickExportCsv(id: Int) {
+        status.text = "Solicitando exportación a CSV..."
+        var target: List<Float> = emptyList()
+        retryScript(
+            id, "export-csv", CLICK_EXPORT_CSV_SCRIPT,
+            maxAttempts = 30, intervalMs = 350L,
+            failMessage = "No encontré «Exportar a CSV».",
+            accept = { result ->
+                val parts = result?.split('|')
+                val coords = parts?.drop(1)?.mapNotNull { it.toFloatOrNull() }
+                if (parts?.firstOrNull() == "tap" && parts.size == 5 && coords?.size == 4) {
+                    target = coords
+                    true
+                } else false
+            },
+        ) {
+            tapWebViewAtCss(target[0], target[1], target[2], target[3])
+            handler.postDelayed({
+                if (isCurrent(id)) acceptExportConfirmation(id)
+            }, 300L)
+        }
+    }
+
+    private fun acceptExportConfirmation(id: Int) {
+        status.text = "Esperando confirmación de Oracle..."
+        var dialogSeen = false
+        var lastTapAttempt = -4
+        retryScript(
+            id, "export-confirm", ACCEPT_CSV_EXPORT_SCRIPT,
+            maxAttempts = 120, intervalMs = 500L,
+            failMessage = "No pude aceptar la confirmación de exportación.",
+            onMiss = { attempt, result ->
+                val parts = result?.split('|')
+                if (parts?.firstOrNull() == "tap" && parts.size == 5) {
+                    dialogSeen = true
+                    if (attempt - lastTapAttempt >= 4) {
+                        val x = parts[1].toFloatOrNull()
+                        val y = parts[2].toFloatOrNull()
+                        val width = parts[3].toFloatOrNull()
+                        val height = parts[4].toFloatOrNull()
+                        if (x != null && y != null && width != null && height != null) {
+                            tapWebViewAtCss(x, y, width, height)
+                            lastTapAttempt = attempt
+                        }
+                    }
+                }
+            },
+            accept = { dialogSeen && it == "not-visible" },
+        ) { waitForCsvDownload(id) }
+    }
+
+    private fun waitForCsvDownload(id: Int) {
+        status.text = "Esperando que Oracle prepare el CSV..."
+        var targetUrl: String? = null
+        retryScript(
+            id, "csv-ready", FIND_NEW_CSV_DOWNLOAD_SCRIPT,
+            maxAttempts = 180, intervalMs = 500L,
+            failMessage = "Oracle no mostró un CSV nuevo para descargar.",
+            accept = { result ->
+                if (result != null && result.startsWith("https://")) {
+                    targetUrl = result
+                    true
+                } else false
+            },
+        ) {
+            val url = targetUrl ?: return@retryScript
+            if (!isCurrent(id) || pendingDownloadId != null) return@retryScript
+            expectedCsvUrl = url
+            awaitingDownloadStart = true
+            status.text = "Iniciando descarga del CSV..."
+            handler.removeCallbacks(downloadStartTimeout)
+            handler.postDelayed(downloadStartTimeout, DOWNLOAD_START_TIMEOUT_MS)
+            val script = CLICK_CSV_DOWNLOAD_SCRIPT_TEMPLATE.replace(CSV_URL_PLACEHOLDER, jsQuote(url))
+            webView.evaluateJavascript(script) { raw ->
+                if (isCurrent(id) && decodeJs(raw) != "clicked" && pendingDownloadId == null) {
+                    fail(id, "No pude pulsar el enlace del CSV solicitado.")
+                }
+            }
+        }
+    }
+
+    private fun selectFirstResultValue(id: Int) {
+        status.text = "Seleccionando una celda de Cartones..."
+        val script = SELECT_FIRST_RESULT_VALUE_SCRIPT_TEMPLATE
+            .replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
+            .replace("__FLOW_ID__", id.toString())
+        retryScript(
+            id, "first-result-select", script,
+            maxAttempts = 42, intervalMs = 500L,
+            failMessage = "No pude seleccionar una celda y activar «Lista Empaque».",
+            onMiss = { _, result ->
+                val parts = result?.split('|')
+                if (parts?.firstOrNull() == "tap" && parts.size == 5) {
+                    val coords = parts.drop(1).mapNotNull { it.toFloatOrNull() }
+                    if (coords.size == 4) {
+                        tapWebViewAtCss(coords[0], coords[1], coords[2], coords[3])
+                    }
+                }
+            },
+            accept = { it == "selected-and-enabled" },
+        ) { clickPackingListOnce(id) }
+    }
+
+    private fun clickPackingListOnce(id: Int) {
+        status.text = "Buscando «Lista Empaque»..."
+        packingListActionPending = true
+        retryScript(
+            id, "packing-list-click", CLICK_PACKING_LIST_SCRIPT,
+            maxAttempts = 29, intervalMs = 350L,
+            failMessage = "No pude encontrar «Lista Empaque» en la barra.",
+            onMiss = { _, result ->
+                val parts = result?.split('|')
+                if (parts?.firstOrNull() == "advance" && parts.size == 5) {
+                    status.text = "Desplazando la barra..."
+                    val x = parts[1].toFloatOrNull()
+                    val y = parts[2].toFloatOrNull()
+                    val viewportWidth = parts[3].toFloatOrNull()
+                    val viewportHeight = parts[4].toFloatOrNull()
+                    if (x != null && y != null && viewportWidth != null &&
+                        viewportHeight != null
+                    ) {
+                        tapWebViewAtCss(x, y, viewportWidth, viewportHeight)
+                    }
+                }
+            },
+            accept = { it == "clicked" },
+        ) {
+            if (!isCurrent(id)) return@retryScript
+            hideOracle()
+            if (pendingDownloadId != null) {
+                status.text = "Descargando Lista Empaque..."
+            } else {
+                awaitingDownloadStart = true
+                status.text = "Esperando el PDF de Lista Empaque..."
+                handler.removeCallbacks(downloadStartTimeout)
+                handler.postDelayed(downloadStartTimeout, DOWNLOAD_START_TIMEOUT_MS)
+            }
+        }
+    }
+
+    private fun tapWebViewAtCss(
+        xCss: Float,
+        yCss: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+    ) {
+        if (webView.width <= 0 || webView.height <= 0 ||
+            viewportWidth <= 0f || viewportHeight <= 0f
+        ) return
+        val x = xCss * webView.width / viewportWidth
+        val y = yCss * webView.height / viewportHeight
+        if (x !in 0f..webView.width.toFloat() || y !in 0f..webView.height.toFloat()) return
+
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(
+            downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0,
+        ).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+        try {
+            webView.dispatchTouchEvent(down)
+            val up = MotionEvent.obtain(
+                downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0,
+            ).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            try {
+                webView.dispatchTouchEvent(up)
+            } finally {
+                up.recycle()
+            }
+        } finally {
+            down.recycle()
+        }
+    }
+
+    // ---------------------------------------------------------------- Descargas
+
+    private fun onDownloadRequested(
+        url: String,
+        userAgent: String,
+        contentDisposition: String,
+        mimeType: String,
+    ) {
+        Log.d(TAG, "Descarga solicitada: $url ($mimeType)")
+        enqueueDocumentDownload(url, userAgent, contentDisposition, mimeType)
+    }
+
+    private fun looksLikePdf(url: String, contentDisposition: String, mimeType: String): Boolean {
+        if (mimeType.contains("pdf", ignoreCase = true)) return true
+        val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        if (guessed.endsWith(".pdf", ignoreCase = true)) return true
+        // Oracle a veces manda application/octet-stream o sin tipo para el reporte.
+        val reportPath = Uri.parse(url).path.orEmpty()
+        return (mimeType.isBlank() || mimeType.contains("octet-stream", ignoreCase = true)) &&
+                reportPath.contains("/get_pdf", ignoreCase = true)
+    }
+
+    private fun newDownloadName(extension: String): String {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val lpn = currentLpn.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "manual" }
+        // Nombre único: DownloadManager falla si el archivo ya existe en el destino.
+        return "ListaEmpaque_${lpn}_$stamp.$extension"
+    }
+
+    private fun enqueueDocumentDownload(
+        url: String,
+        userAgent: String,
+        contentDisposition: String,
+        mimeType: String,
+    ) {
+        if (pendingDownloadId != null) return
+
+        val uri = Uri.parse(url)
+        val origin = Uri.parse(WMS_URL)
+        if (uri.scheme != "https" || !uri.host.equals(origin.host, ignoreCase = true)) {
+            endFlow("Se bloqueó una descarga fuera del servidor seguro de Oracle.")
+            return
+        }
+        val isCsv = uri.path.orEmpty().contains("/get_csv/", ignoreCase = true)
+        if (isCsv && (!running || url != expectedCsvUrl)) {
+            Log.w(TAG, "Descarga CSV anterior o no solicitada ignorada.")
+            return
+        }
+        if (!isCsv && (!looksLikePdf(url, contentDisposition, mimeType) ||
+                    (running && !(documentType == DocumentType.PDF && packingListActionPending)))
+        ) {
+            endFlow("Oracle inició una descarga que no parece ser el CSV solicitado.")
+            return
+        }
+        val downloadMimeType = if (isCsv) "text/csv" else "application/pdf"
+        val fileName = newDownloadName(if (isCsv) "csv" else "pdf")
+        val request = DownloadManager.Request(uri).apply {
+            setTitle(fileName)
+            setDescription("Descargando Lista Empaque de Oracle WMS")
+            setMimeType(downloadMimeType)
+            setNotificationVisibility(
+                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+            )
+            setDestinationInExternalFilesDir(
+                host,
+                Environment.DIRECTORY_DOWNLOADS,
+                fileName,
+            )
+            addRequestHeader("User-Agent", userAgent)
+            addRequestHeader("Accept", "$downloadMimeType,*/*")
+            webView.url?.let { addRequestHeader("Referer", it) }
+            CookieManager.getInstance().getCookie(url)?.let {
+                addRequestHeader("Cookie", it)
+            }
+        }
+
+        val manager = host.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        pendingDownloadMimeType = downloadMimeType
+        pendingDownloadId = try {
+            manager.enqueue(request)
+        } catch (e: Exception) {
+            Log.w(TAG, "enqueue falló", e)
+            endFlow("No pude iniciar la descarga: ${e.message}")
+            return
+        }
+        awaitingDownloadStart = false
+        handler.removeCallbacks(downloadStartTimeout)
+        downloadAttempts = 0
+        status.text = "Descargando $fileName..."
+        handler.removeCallbacks(downloadPoll)
+        handler.postDelayed(downloadPoll, DOWNLOAD_POLL_INTERVAL_MS)
+    }
+
+    private fun pollDownload() {
+        val id = pendingDownloadId ?: return
+        downloadAttempts++
+        val manager = host.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+            if (!cursor.moveToFirst()) {
+                endFlow("No se pudo consultar la descarga.")
+                return
+            }
+            when (cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    val uri = manager.getUriForDownloadedFile(id)
+                    pendingDownloadId = null
+                    handler.removeCallbacks(downloadPoll)
+                    if (uri == null) {
+                        endFlow("El archivo se descargó, pero no pude abrirlo.")
+                    } else {
+                        val fileType = if (pendingDownloadMimeType == "text/csv") "CSV" else "PDF"
+                        val requestedLpn = if (running && pendingDownloadMimeType == "text/csv") {
+                            currentLpn
+                        } else null
+                        endFlow("$fileType listo; abriendo tabla...")
+                        openDocument(uri, requestedLpn)
+                    }
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    val reason = cursor.getInt(
+                        cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON),
+                    )
+                    endFlow("Oracle no pudo descargar el archivo (código $reason).")
+                }
+                else -> {
+                    if (downloadAttempts >= MAX_DOWNLOAD_ATTEMPTS) {
+                        endFlow("La descarga tardó demasiado.")
+                    } else {
+                        handler.postDelayed(downloadPoll, DOWNLOAD_POLL_INTERVAL_MS)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Utilidades
+
+    /** Si algo falla, deja en Logcat (etiqueta OracleWms) los textos visibles para ajustar los selectores. */
+    private fun dumpUi() {
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(DEBUG_DUMP_SCRIPT) { Log.w(TAG, "UI visible: ${decodeJs(it)}") }
+    }
+
+    private fun hideKeyboard() {
+        val manager = host.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        manager.hideSoftInputFromWindow(lpnInput.windowToken, 0)
+    }
+
+    private fun makeIconButton(icon: Int, description: String, action: () -> Unit) =
+        ImageButton(host).apply {
+            setImageResource(icon)
+            chromeIcons.add(this)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = description
+            setOnClickListener { action() }
+        }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun jsQuote(value: String): String = JSONObject.quote(value)
+
+    /** evaluateJavascript devuelve JSON: strings con comillas, booleanos/números sin ellas. */
+    private fun decodeJs(value: String?): String? {
+        if (value == null || value == "null") return null
+        return try {
+            JSONTokener(value).nextValue()?.toString()
+        } catch (error: JSONException) {
+            Log.w(TAG, "Respuesta JSON no válida del script.", error)
+            null
+        }
+    }
+
+    companion object {
+        private const val TAG = "OracleWms"
+        private const val LABEL_SEARCH = "Buscar LPN en Oracle"
+        private const val LABEL_CANCEL = "Cancelar"
+        private const val WMS_URL = "https://a15.wms.ocs.oraclecloud.com/spsa/index/"
+        private const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val LPN_PLACEHOLDER = "__LPN_VALUE__"
+        private const val CSV_URL_PLACEHOLDER = "__CSV_URL__"
+        private const val MENU_OPEN_DELAY_MS = 150L
+        private const val CARTONES_LOAD_DELAY_MS = 300L
+        private const val FILTER_ACTION_DELAY_MS = 100L
+        private const val SEARCH_RESULTS_SETTLE_DELAY_MS = 500L
+        private const val DOWNLOAD_POLL_INTERVAL_MS = 500L
+        private const val DOWNLOAD_START_TIMEOUT_MS = 90_000L
+        private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L
+        private const val MAX_DOWNLOAD_ATTEMPTS = 360
+    }
+}
