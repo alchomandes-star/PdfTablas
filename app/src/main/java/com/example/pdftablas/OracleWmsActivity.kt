@@ -22,6 +22,7 @@ import com.example.pdftablas.OracleScripts.CLICK_PACKING_LIST_SCRIPT
 import android.annotation.TargetApi
 import android.app.DownloadManager
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -157,8 +158,29 @@ class OracleWmsView(
         }
         handler.removeCallbacksAndMessages(null)
         webView.stopLoading()
+        // Quitar el WebView de su padre antes de destruirlo evita fugas de memoria.
+        (webView.parent as? ViewGroup)?.removeView(webView)
         webView.destroy()
     }
+
+    // ---------------------------------------------------------------- Utilidades puras
+
+    /** Coordenadas de un toque que los scripts JS devuelven como "prefijo|x|y|ancho|alto". */
+    private data class TapTarget(val x: Float, val y: Float, val width: Float, val height: Float)
+
+    private fun parseTap(result: String?, prefix: String = "tap"): TapTarget? {
+        val parts = result?.split('|') ?: return null
+        if (parts.size != 5 || parts[0] != prefix) return null
+        val n = parts.drop(1).map { it.toFloatOrNull() ?: return null }
+        return TapTarget(n[0], n[1], n[2], n[3])
+    }
+
+    private fun tapWebView(target: TapTarget) =
+        tapWebViewAtCss(target.x, target.y, target.width, target.height)
+
+    /** Quita espacios y comas finales. Devuelve null si queda vacío. */
+    private fun normalizeLpn(value: String?): String? =
+        value?.trim()?.trimEnd(',')?.trim()?.takeIf(String::isNotEmpty)
 
     // ---------------------------------------------------------------- UI
 
@@ -334,7 +356,8 @@ class OracleWmsView(
         chromeIcons.forEach { it.setColorFilter(host.themeIconColor) }
     }
 
-    private val WIDE_VIEWPORT_SCRIPT: String get() = """(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=$wideViewportWidth');})();"""
+    private val wideViewportScript: String
+        get() = """(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=$WIDE_VIEWPORT_WIDTH');})();"""
 
     /** Fija la escala de la página para que Oracle no haga zoom al tocar una celda. */
     private fun lockZoomScript(): String {
@@ -357,6 +380,15 @@ class OracleWmsView(
                 ', initial-scale=' + s + ', minimum-scale=' + s + ', maximum-scale=' + s + ', user-scalable=no');
             return 'ok ' + s;
         })();"""
+    }
+
+    /** Solo se permite navegar por https hacia los dominios de Oracle. */
+    private fun isAllowedNavigation(uri: Uri): Boolean {
+        if (uri.scheme != "https") return false
+        val hostName = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return ALLOWED_HOST_SUFFIXES.any { suffix ->
+            hostName == suffix || hostName.endsWith(".$suffix")
+        }
     }
 
     @Suppress("SetJavaScriptEnabled")
@@ -396,13 +428,19 @@ class OracleWmsView(
                 view: WebView,
                 request: WebResourceRequest,
             ): Boolean {
-                return request.url.scheme != "https"
+                val allowed = isAllowedNavigation(request.url)
+                if (!allowed) {
+                    // Si el inicio de sesión de tu empresa usa otro dominio, agrégalo en ALLOWED_HOST_SUFFIXES.
+                    Log.w(TAG, "Navegación bloqueada: ${request.url.host}")
+                    status.text = "Se bloqueó la navegación a ${request.url.host}."
+                }
+                return !allowed
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
                 view.evaluateJavascript(DOWNLOAD_WINDOW_BRIDGE_SCRIPT, null)
-                if (isWideScreen()) view.evaluateJavascript(WIDE_VIEWPORT_SCRIPT, null)
+                if (isWideScreen()) view.evaluateJavascript(wideViewportScript, null)
                 view.evaluateJavascript(lockZoomScript(), null)
                 oraclePageLoaded = true
                 oraclePageLoadFailed = false
@@ -553,9 +591,7 @@ class OracleWmsView(
         searchAfterScan: Boolean,
         format: DocumentType,
     ) {
-        val value = (rawValue?.trim()?.takeIf(String::isNotEmpty)
-            ?: displayValue?.trim()?.takeIf(String::isNotEmpty))
-            ?.trimEnd(',')?.trim()?.takeIf(String::isNotEmpty)
+        val value = normalizeLpn(rawValue?.takeIf { it.isNotBlank() } ?: displayValue)
         if (value == null) {
             status.text = "Se detectó el código, pero no contiene texto legible."
             reportStatus(status.text.toString())
@@ -607,12 +643,11 @@ class OracleWmsView(
         if (!isCurrent(id)) return
         Log.w(TAG, "FALLO: $message")
         dumpUi()
-        endFlow(message)
-        status.text = "$message [$viewportDiagnostics]"
+        // El mismo texto (con diagnóstico) se muestra en pantalla y se reporta.
+        endFlow("$message [$viewportDiagnostics]")
     }
 
     private var viewportDiagnostics = "sin datos"
-    private val wideViewportWidth: Int get() = 1280
 
     private fun isWideScreen(): Boolean {
         val metrics = host.resources.displayMetrics
@@ -677,8 +712,8 @@ class OracleWmsView(
             cancelSearch()
             return
         }
-        val lpn = lpnInput.text.toString().trim().trimEnd(',').trim()
-        if (lpn.isEmpty()) {
+        val lpn = normalizeLpn(lpnInput.text.toString())
+        if (lpn == null) {
             status.text = "Ingresa un LPN."
             return
         }
@@ -1028,17 +1063,8 @@ class OracleWmsView(
                 maxAttempts = 30, intervalMs = 350L,
                 failMessage = "No encontré el botón «Exportar» de Cartones.",
                 onMiss = { attempt, result ->
-                    val parts = result?.split('|')
-                    if ((attempt == 1 || attempt % 6 == 0) &&
-                        parts?.firstOrNull() == "tap" && parts.size == 5
-                    ) {
-                        val x = parts[1].toFloatOrNull()
-                        val y = parts[2].toFloatOrNull()
-                        val width = parts[3].toFloatOrNull()
-                        val height = parts[4].toFloatOrNull()
-                        if (x != null && y != null && width != null && height != null) {
-                            tapWebViewAtCss(x, y, width, height)
-                        }
+                    if (attempt == 1 || attempt % 6 == 0) {
+                        parseTap(result)?.let { tapWebView(it) }
                     }
                 },
                 accept = { it == "open" },
@@ -1048,21 +1074,14 @@ class OracleWmsView(
 
     private fun clickExportCsv(id: Int) {
         status.text = "Solicitando exportación a CSV..."
-        var target: List<Float> = emptyList()
+        var target: TapTarget? = null
         retryScript(
             id, "export-csv", CLICK_EXPORT_CSV_SCRIPT,
             maxAttempts = 30, intervalMs = 350L,
             failMessage = "No encontré «Exportar a CSV».",
-            accept = { result ->
-                val parts = result?.split('|')
-                val coords = parts?.drop(1)?.mapNotNull { it.toFloatOrNull() }
-                if (parts?.firstOrNull() == "tap" && parts.size == 5 && coords?.size == 4) {
-                    target = coords
-                    true
-                } else false
-            },
+            accept = { result -> parseTap(result)?.also { target = it } != null },
         ) {
-            tapWebViewAtCss(target[0], target[1], target[2], target[3])
+            target?.let { tapWebView(it) }
             handler.postDelayed({
                 if (isCurrent(id)) acceptExportConfirmation(id)
             }, 300L)
@@ -1078,18 +1097,11 @@ class OracleWmsView(
             maxAttempts = 120, intervalMs = 500L,
             failMessage = "No pude aceptar la confirmación de exportación.",
             onMiss = { attempt, result ->
-                val parts = result?.split('|')
-                if (parts?.firstOrNull() == "tap" && parts.size == 5) {
+                parseTap(result)?.let { tap ->
                     dialogSeen = true
                     if (attempt - lastTapAttempt >= 4) {
-                        val x = parts[1].toFloatOrNull()
-                        val y = parts[2].toFloatOrNull()
-                        val width = parts[3].toFloatOrNull()
-                        val height = parts[4].toFloatOrNull()
-                        if (x != null && y != null && width != null && height != null) {
-                            tapWebViewAtCss(x, y, width, height)
-                            lastTapAttempt = attempt
-                        }
+                        tapWebView(tap)
+                        lastTapAttempt = attempt
                     }
                 }
             },
@@ -1136,15 +1148,7 @@ class OracleWmsView(
             id, "first-result-select", script,
             maxAttempts = 42, intervalMs = 500L,
             failMessage = "No pude seleccionar una celda y activar «Lista Empaque».",
-            onMiss = { _, result ->
-                val parts = result?.split('|')
-                if (parts?.firstOrNull() == "tap" && parts.size == 5) {
-                    val coords = parts.drop(1).mapNotNull { it.toFloatOrNull() }
-                    if (coords.size == 4) {
-                        tapWebViewAtCss(coords[0], coords[1], coords[2], coords[3])
-                    }
-                }
-            },
+            onMiss = { _, result -> parseTap(result)?.let { tapWebView(it) } },
             accept = { it == "selected-and-enabled" },
         ) { clickPackingListOnce(id) }
     }
@@ -1157,18 +1161,9 @@ class OracleWmsView(
             maxAttempts = 29, intervalMs = 350L,
             failMessage = "No pude encontrar «Lista Empaque» en la barra.",
             onMiss = { _, result ->
-                val parts = result?.split('|')
-                if (parts?.firstOrNull() == "advance" && parts.size == 5) {
+                parseTap(result, prefix = "advance")?.let { tap ->
                     status.text = "Desplazando la barra..."
-                    val x = parts[1].toFloatOrNull()
-                    val y = parts[2].toFloatOrNull()
-                    val viewportWidth = parts[3].toFloatOrNull()
-                    val viewportHeight = parts[4].toFloatOrNull()
-                    if (x != null && y != null && viewportWidth != null &&
-                        viewportHeight != null
-                    ) {
-                        tapWebViewAtCss(x, y, viewportWidth, viewportHeight)
-                    }
+                    tapWebView(tap)
                 }
             },
             accept = { it == "clicked" },
@@ -1355,9 +1350,15 @@ class OracleWmsView(
 
     // ---------------------------------------------------------------- Utilidades
 
-    /** Si algo falla, deja en Logcat (etiqueta OracleWms) los textos visibles para ajustar los selectores. */
+    private val isDebuggable: Boolean
+        get() = (host.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    /**
+     * Si algo falla, deja en Logcat (etiqueta OracleWms) los textos visibles para ajustar los selectores.
+     * Solo en builds de depuración: el texto de Oracle puede contener datos de negocio.
+     */
     private fun dumpUi() {
-        if (!::webView.isInitialized) return
+        if (!isDebuggable || !::webView.isInitialized) return
         webView.evaluateJavascript(DEBUG_DUMP_SCRIPT) { Log.w(TAG, "UI visible: ${decodeJs(it)}") }
     }
 
@@ -1397,9 +1398,18 @@ class OracleWmsView(
         private const val LABEL_SEARCH = "Buscar LPN en Oracle"
         private const val LABEL_CANCEL = "Cancelar"
         private const val WMS_URL = "https://a15.wms.ocs.oraclecloud.com/spsa/index/"
+
+        /**
+         * Dominios por los que el WebView puede navegar (incluye subdominios).
+         * Si el inicio de sesión de tu empresa usa otro dominio (por ejemplo, un SSO),
+         * agrégalo aquí; de lo contrario la navegación se bloquea.
+         */
+        private val ALLOWED_HOST_SUFFIXES = listOf("oraclecloud.com")
+
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val WIDE_VIEWPORT_WIDTH = 1280
         private const val LPN_PLACEHOLDER = "__LPN_VALUE__"
         private const val CSV_URL_PLACEHOLDER = "__CSV_URL__"
         private const val MENU_OPEN_DELAY_MS = 150L
