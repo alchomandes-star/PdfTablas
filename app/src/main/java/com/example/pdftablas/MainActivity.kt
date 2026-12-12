@@ -494,7 +494,10 @@ class MainActivity : Activity() {
                 }
                 (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
                     .hideSoftInputFromWindow(wmsInput.windowToken, 0)
-                chooseLpnFormat { format -> oracle().searchScannedValue(value, format) }
+                chooseLpnFormat { format ->
+                    oracle().searchScannedValue(value, format)
+                    wmsInput.text.clear()
+                }
             }
             wmsInput.setOnEditorActionListener { _, _, _ -> searchTypedLpn(); true }
             topBar.addView(wmsInput, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
