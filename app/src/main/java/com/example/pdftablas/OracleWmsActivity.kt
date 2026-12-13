@@ -108,6 +108,7 @@ class OracleWmsView(
     private var oraclePageLoaded = false
     private var oraclePageLoadFailed = false
     private var waitingForOracleLoad = false
+    private var loadRetries = 0
     private var loginPromptShown = false
     private var currentPageScale: Float? = null
     private var initialPageScale: Float? = null
@@ -134,8 +135,13 @@ class OracleWmsView(
 
     private val oracleLoadRetry = Runnable {
         if (running && waitingForOracleLoad && oraclePageLoadFailed) {
-            status.text = "Reintentando cargar Oracle..."
-            webView.reload()
+            if (loadRetries < MAX_LOAD_RETRIES) {
+                loadRetries++
+                status.text = "Reintentando cargar Oracle ($loadRetries/$MAX_LOAD_RETRIES)..."
+                webView.reload()
+            } else {
+                endFlow("Oracle no cargó tras $MAX_LOAD_RETRIES intentos. Revisa tu conexión.")
+            }
         }
     }
 
@@ -144,9 +150,39 @@ class OracleWmsView(
     }
 
     init {
+        deleteOldDownloads()
         buildUi()
         configureWebView()
         webView.loadUrl(WMS_URL)
+    }
+
+    private fun recreateWebView(dead: WebView) {
+        if (dead !== webView) return
+        val message = "El visor de Oracle se cerró y se volvió a abrir. Repite la búsqueda."
+        pageGeneration++
+        oraclePageLoaded = false
+        oraclePageLoadFailed = false
+        initialPageScale = null
+        currentPageScale = null
+        // Una descarga en curso no depende del visor: se deja terminar.
+        if (running && pendingDownloadId == null) endFlow(message) else status.text = message
+        chromeRoot.removeView(dead)
+        dead.destroy()
+        webView = WebView(host)
+        chromeRoot.addView(webView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
+        configureWebView()
+        webView.loadUrl(WMS_URL)
+    }
+
+    /** Borra descargas propias con mas de 7 dias. */
+    private fun deleteOldDownloads() {
+        val limit = System.currentTimeMillis() - OLD_DOWNLOAD_AGE_MS
+        host.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?.listFiles()
+            ?.filter { it.name.startsWith("ListaEmpaque_") && it.lastModified() < limit }
+            ?.forEach { it.delete() }
     }
 
     fun destroy() {
@@ -439,6 +475,9 @@ class OracleWmsView(
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
+                // Sin esto, la pagina de error se toma como cargada y se anula el reintento.
+                if (oraclePageLoadFailed) return
+                loadRetries = 0
                 view.evaluateJavascript(DOWNLOAD_WINDOW_BRIDGE_SCRIPT, null)
                 if (isWideScreen()) view.evaluateJavascript(wideViewportScript, null)
                 view.evaluateJavascript(lockZoomScript(), null)
@@ -496,7 +535,7 @@ class OracleWmsView(
                 view: WebView,
                 detail: RenderProcessGoneDetail,
             ): Boolean {
-                endFlow("El visor de Oracle se cerró inesperadamente. Reinicia la app.")
+                recreateWebView(view)
                 return true // evita que la app se caiga
             }
         }
@@ -725,6 +764,7 @@ class OracleWmsView(
         lpnInput.setText("$lpn,")
         currentLpn = lpn
         documentType = format
+        loadRetries = 0
         onNewSearch()
         running = true
         flowId++
@@ -794,9 +834,9 @@ class OracleWmsView(
         oraclePageLoadFailed = false
         waitingForOracleLoad = false
         status.text = if (desktopView) "Cambiando a vista de PC..." else "Cambiando a vista móvil..."
-        val hasPage = webView.url != null
+        webView.stopLoading()
         webView.settings.userAgentString = if (desktopView) DESKTOP_USER_AGENT else mobileUserAgent
-        if (!hasPage) webView.loadUrl(WMS_URL)
+        webView.loadUrl(WMS_URL)
     }
 
     private fun openOracleHome() {
@@ -897,13 +937,14 @@ class OracleWmsView(
                     if (oraclePageLoaded) checkOracleSession(id)
                 }
                 ZoomResult.NOT_READY -> {
-                    if (attempt >= 60) {
-                        fail(id, "No pude determinar el zoom inicial de Oracle.")
+                    // Tras unos 2 s se continua aunque no se conozca el zoom.
+                    if (attempt >= 8) {
+                        ensureCartonesPage(id)
                     } else {
                         handler.postDelayed({ resetZoomBeforeSearch(id, attempt + 1) }, 250L)
                     }
                 }
-                ZoomResult.FAILED -> fail(id, "No pude restablecer el zoom de Oracle.")
+                ZoomResult.FAILED -> ensureCartonesPage(id)
             }
         }
     }
@@ -1264,7 +1305,7 @@ class OracleWmsView(
         if (!isCsv && (!looksLikePdf(url, contentDisposition, mimeType) ||
                     (running && !(documentType == DocumentType.PDF && packingListActionPending)))
         ) {
-            endFlow("Oracle inició una descarga que no parece ser el CSV solicitado.")
+            endFlow("Oracle inició una descarga que no es el archivo esperado.")
             return
         }
         val downloadMimeType = if (isCsv) "text/csv" else "application/pdf"
@@ -1420,5 +1461,7 @@ class OracleWmsView(
         private const val DOWNLOAD_START_TIMEOUT_MS = 90_000L
         private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L
         private const val MAX_DOWNLOAD_ATTEMPTS = 360
+        private const val MAX_LOAD_RETRIES = 5
+        private const val OLD_DOWNLOAD_AGE_MS = 7L * 24 * 60 * 60 * 1000
     }
 }
