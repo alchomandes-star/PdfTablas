@@ -13,6 +13,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -281,12 +282,15 @@ class MainActivity : Activity() {
         get() = tables.getOrNull(selectedIndex)
 
     private val appPreferences by lazy { AppPreferences(this) }
+    private val sounds = AppSounds()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         appTheme = appPreferences.appTheme
         applyActivityTheme()
         super.onCreate(savedInstanceState)
         applySystemColors()
+        sounds.enabled = appPreferences.soundsEnabled
+        volumeControlStream = AudioManager.STREAM_MUSIC
         searchColumns = appPreferences.searchColumns
         pendingBarcodeImageFormat = OracleWmsView.DocumentType.values().firstOrNull {
             it.name == savedInstanceState?.getString(STATE_BARCODE_IMAGE_FORMAT)
@@ -315,6 +319,7 @@ class MainActivity : Activity() {
         textCropDialog?.dismiss()
         cancelPendingSearchUpdate()
         oracleView?.destroy()
+        sounds.release()
         super.onDestroy()
     }
 
@@ -427,10 +432,24 @@ class MainActivity : Activity() {
         }
         addOption(R.drawable.ic_folder_open, "Abrir archivo") { openFiles() }
         addOption(R.drawable.ic_theme, "Temas") { showThemeDialog() }
+        addOption(
+            if (sounds.enabled) android.R.drawable.ic_lock_silent_mode_off
+            else android.R.drawable.ic_lock_silent_mode,
+            if (sounds.enabled) "Desactivar sonidos" else "Activar sonidos",
+        ) { toggleSounds() }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
         }
         popup.showAsDropDown(anchor)
+    }
+
+    private fun toggleSounds() {
+        sounds.enabled = !sounds.enabled
+        appPreferences.soundsEnabled = sounds.enabled
+        sounds.play(AppSounds.Sound.ON)
+        Toast.makeText(
+            this, if (sounds.enabled) "Sonidos activados." else "Sonidos desactivados.", Toast.LENGTH_SHORT,
+        ).show()
     }
 
     private fun showThemeDialog() {
@@ -447,6 +466,7 @@ class MainActivity : Activity() {
 
     private fun changeTheme(selected: AppTheme) {
         if (selected == appTheme) return
+        sounds.play(AppSounds.Sound.TAP)
         saveCurrentScrollPosition()
         val previousScrollX = tableHorizontal.scrollX
         val previousOracle = oracleView
@@ -773,6 +793,8 @@ class MainActivity : Activity() {
                 revealCurrentMatch()
             }
         }
+        // Solo suena cuando lo toca el usuario, no cuando la app cambia la casilla.
+        onlyMatchesCheck.setOnClickListener { sounds.play(if (onlyMatchesCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
         options.addView(onlyMatchesCheck)
         onlyUnmarkedCheck = CheckBox(this).apply {
             text = "No marcados"
@@ -792,6 +814,7 @@ class MainActivity : Activity() {
                 revealCurrentMatch()
             }
         }
+        onlyUnmarkedCheck.setOnClickListener { sounds.play(if (onlyUnmarkedCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
         options.addView(onlyUnmarkedCheck)
         onlyShortagesCheck = CheckBox(this).apply {
             text = "Faltantes"
@@ -805,6 +828,7 @@ class MainActivity : Activity() {
                 revealCurrentMatch()
             }
         }
+        onlyShortagesCheck.setOnClickListener { sounds.play(if (onlyShortagesCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
         options.addView(onlyShortagesCheck)
         options.addView(compactButton("Marcar halladas") { confirmMatches() })
         onlyMarkedCheck = CheckBox(this).apply {
@@ -825,6 +849,7 @@ class MainActivity : Activity() {
                 revealCurrentMatch()
             }
         }
+        onlyMarkedCheck.setOnClickListener { sounds.play(if (onlyMarkedCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
         options.addView(onlyMarkedCheck)
         options.addView(compactButton("Deshacer") { undo() })
         options.addView(compactButton("Borrar") { chooseWhatToClear() })
@@ -880,7 +905,10 @@ class MainActivity : Activity() {
             }
         }
         statusRow.addView(filterIndicator)
-        fullButton = compactButton("Full") { showFullTable() }.apply {
+        fullButton = compactButton("Full") {
+            sounds.play(AppSounds.Sound.ON)
+            showFullTable()
+        }.apply {
             textSize = if (isTablet) 13f else 8f
             minimumHeight = 0
             setPadding(dp(4), 0, dp(4), 0)
@@ -891,7 +919,10 @@ class MainActivity : Activity() {
             contentDescription = "Mostrar todas las columnas"
         }
         statusRow.addView(fullButton)
-        adjustButton = compactButton("Fijar") { toggleTableColumnsFixed() }.apply {
+        adjustButton = compactButton("Fijar") {
+            toggleTableColumnsFixed()
+            sounds.play(if (tableColumnsFixed && current?.shortagesMode != true) AppSounds.Sound.ON else AppSounds.Sound.OFF)
+        }.apply {
             textSize = if (isTablet) 13f else 8f
             minimumHeight = 0
             setPadding(dp(4), 0, dp(4), 0)
@@ -900,7 +931,10 @@ class MainActivity : Activity() {
             ).apply { if (isTablet) marginStart = dp(6) }
         }
         statusRow.addView(adjustButton)
-        shortagesButton = compactButton("Faltantes") { toggleShortagesMode() }.apply {
+        shortagesButton = compactButton("Faltantes") {
+            toggleShortagesMode()
+            sounds.play(if (current?.shortagesMode == true) AppSounds.Sound.ON else AppSounds.Sound.OFF)
+        }.apply {
             textSize = if (isTablet) 13f else 8f
             minimumHeight = 0
             setPadding(dp(4), 0, dp(4), 0)
@@ -1064,6 +1098,7 @@ class MainActivity : Activity() {
     private fun boxColorFilterButton(band: CartonBoxBand) =
         compactButton(band.label) {
             if (!cartonBoxFilters.add(band)) cartonBoxFilters.remove(band)
+            sounds.play(if (band in cartonBoxFilters) AppSounds.Sound.ON else AppSounds.Sound.OFF)
             refreshBoxColorFilterButtons()
             renderTable()
             revealCurrentMatch()
@@ -2176,6 +2211,7 @@ class MainActivity : Activity() {
 
     private fun moveMatch(delta: Int) {
         if (matches.isEmpty()) {
+            sounds.play(AppSounds.Sound.ERROR)
             setTableStatus("No hay coincidencias para recorrer.")
             return
         }
@@ -2472,6 +2508,7 @@ class MainActivity : Activity() {
 
     private fun selectTable(index: Int) {
         if (index !in tables.indices || index == selectedIndex) return
+        sounds.play(AppSounds.Sound.TAP)
         saveCurrentScrollPosition()
         selectedIndex = index
         resetSearch()
@@ -2797,11 +2834,13 @@ class MainActivity : Activity() {
     private fun startSumSelection(ref: CellRef) {
         val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
         if (BoxQuantity.parse(value) == null) {
+            sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
             return
         }
         sumCells.clear()
         sumCells.add(ref)
+        sounds.play(AppSounds.Sound.SUM)
         sumSelectionActive = true
         updateSumButtons()
         renderTable()
@@ -2812,9 +2851,12 @@ class MainActivity : Activity() {
         val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
         if (ref in sumCells) {
             sumCells.remove(ref)
+            sounds.play(AppSounds.Sound.OFF)
         } else if (BoxQuantity.parse(value) != null) {
             sumCells.add(ref)
+            sounds.play(AppSounds.Sound.SUM)
         } else {
+            sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
             return
         }
@@ -2824,6 +2866,7 @@ class MainActivity : Activity() {
     private fun handleSumButton() {
         val table = current ?: return
         if (sumCells.isEmpty()) {
+            sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "Selecciona al menos una celda.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -2985,6 +3028,7 @@ class MainActivity : Activity() {
                 .setMessage(value)
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Quitar marca") { _, _ ->
+                    sounds.play(AppSounds.Sound.OFF)
                     table.painted.remove(ref)
                     val remaining = table.history.map { it - ref }.filter { it.isNotEmpty() }
                     table.history.clear()
@@ -2996,6 +3040,7 @@ class MainActivity : Activity() {
                 .setMessage("$value\n\n¿Quieres dejar esta celda marcada?")
                 .setNegativeButton("No", null)
                 .setPositiveButton("Mantener marcada") { _, _ ->
+                    sounds.play(AppSounds.Sound.MARK)
                     table.painted.add(ref)
                     table.history.addLast(setOf(ref))
                     renderTable()
@@ -3015,6 +3060,7 @@ class MainActivity : Activity() {
         val table = current ?: return
         val newMarks = matches.toSet() - table.painted
         if (newMarks.isEmpty()) {
+            sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "No hay coincidencias nuevas para marcar.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -3023,6 +3069,7 @@ class MainActivity : Activity() {
             .setMessage("¿Mantener marcadas ${newMarks.size} celdas encontradas?")
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Marcar") { _, _ ->
+                sounds.play(AppSounds.Sound.MARK)
                 table.painted.addAll(newMarks)
                 table.history.addLast(newMarks)
                 renderTable()

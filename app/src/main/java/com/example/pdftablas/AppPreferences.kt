@@ -17,6 +17,10 @@ class AppPreferences(private val preferences: SharedPreferences) {
         }
         set(value) = preferences.edit().putString(KEY_THEME, value.name).apply()
 
+    var soundsEnabled: Boolean
+        get() = preferences.getBoolean(KEY_SOUNDS, true)
+        set(value) = preferences.edit().putBoolean(KEY_SOUNDS, value).apply()
+
     var oracleDesktopView: Boolean
         get() = preferences.getBoolean(KEY_ORACLE_DESKTOP_VIEW, false)
         set(value) = preferences.edit().putBoolean(KEY_ORACLE_DESKTOP_VIEW, value).apply()
@@ -43,6 +47,7 @@ class AppPreferences(private val preferences: SharedPreferences) {
     private companion object {
         const val KEY_DARK_THEME = "dark_theme"
         const val KEY_THEME = "app_theme"
+        const val KEY_SOUNDS = "sounds_enabled"
         const val KEY_SEARCH_COLUMNS = "search_columns"
         const val KEY_ORACLE_DESKTOP_VIEW = "oracle_desktop_view"
         const val KEY_TABLET_ZOOM_SHORTAGES = "tablet_zoom_shortages_v3"
