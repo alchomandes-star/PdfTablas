@@ -8,9 +8,14 @@ import android.content.SharedPreferences
 class AppPreferences(private val preferences: SharedPreferences) {
     constructor(activity: Activity) : this(activity.getPreferences(Context.MODE_PRIVATE))
 
-    var darkTheme: Boolean
-        get() = preferences.getBoolean(KEY_DARK_THEME, true)
-        set(value) = preferences.edit().putBoolean(KEY_DARK_THEME, value).apply()
+    var appTheme: AppTheme
+        get() {
+            val name = preferences.getString(KEY_THEME, null)
+            // Sin tema guardado se respeta la elección anterior de claro u oscuro.
+            return AppTheme.values().firstOrNull { it.name == name }
+                ?: if (preferences.getBoolean(KEY_DARK_THEME, true)) AppTheme.DARK else AppTheme.LIGHT
+        }
+        set(value) = preferences.edit().putString(KEY_THEME, value.name).apply()
 
     var oracleDesktopView: Boolean
         get() = preferences.getBoolean(KEY_ORACLE_DESKTOP_VIEW, false)
@@ -37,6 +42,7 @@ class AppPreferences(private val preferences: SharedPreferences) {
 
     private companion object {
         const val KEY_DARK_THEME = "dark_theme"
+        const val KEY_THEME = "app_theme"
         const val KEY_SEARCH_COLUMNS = "search_columns"
         const val KEY_ORACLE_DESKTOP_VIEW = "oracle_desktop_view"
         const val KEY_TABLET_ZOOM_SHORTAGES = "tablet_zoom_shortages_v3"

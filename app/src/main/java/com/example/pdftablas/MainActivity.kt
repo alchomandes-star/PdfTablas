@@ -196,9 +196,10 @@ private class TwoAxisScrollView(
 }
 
 class MainActivity : Activity() {
-    internal var darkTheme = false
-        private set
-    internal fun themed(light: Int, dark: Int): Int = if (darkTheme) dark else light
+    private var appTheme = AppTheme.DARK
+    internal val darkTheme: Boolean get() = appTheme.isDark
+    internal fun themed(light: Int, dark: Int): Int =
+        if (darkTheme) appTheme.overrides[dark] ?: dark else appTheme.overrides[light] ?: light
     internal val themeTextColor: Int get() = themed(Color.rgb(34, 45, 59), Color.rgb(232, 236, 243))
     internal val themeIconColor: Int get() = themed(Color.rgb(45, 55, 72), Color.rgb(232, 236, 243))
     internal val themeMutedColor: Int get() = themed(Color.rgb(78, 94, 112), Color.rgb(180, 193, 209))
@@ -282,7 +283,7 @@ class MainActivity : Activity() {
     private val appPreferences by lazy { AppPreferences(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        darkTheme = appPreferences.darkTheme
+        appTheme = appPreferences.appTheme
         applyActivityTheme()
         super.onCreate(savedInstanceState)
         applySystemColors()
@@ -385,8 +386,9 @@ class MainActivity : Activity() {
             android.R.attr.windowLightStatusBar,
         ))
         try {
-            window.statusBarColor = attributes.getColor(0, Color.BLACK)
-            window.navigationBarColor = attributes.getColor(1, Color.BLACK)
+            val custom = appTheme.overrides.isNotEmpty()
+            window.statusBarColor = if (custom) themeBackgroundColor else attributes.getColor(0, Color.BLACK)
+            window.navigationBarColor = if (custom) themeBackgroundColor else attributes.getColor(1, Color.BLACK)
             val flags = window.decorView.systemUiVisibility
             window.decorView.systemUiVisibility = if (attributes.getBoolean(2, false)) {
                 flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
@@ -424,23 +426,33 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         addOption(R.drawable.ic_folder_open, "Abrir archivo") { openFiles() }
-        addOption(
-            R.drawable.ic_theme,
-            if (darkTheme) "Activar modo claro" else "Activar modo oscuro",
-        ) { toggleTheme() }
+        addOption(R.drawable.ic_theme, "Temas") { showThemeDialog() }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
         }
         popup.showAsDropDown(anchor)
     }
 
-    private fun toggleTheme() {
+    private fun showThemeDialog() {
+        val options = AppTheme.values()
+        AlertDialog.Builder(this)
+            .setTitle("Temas")
+            .setSingleChoiceItems(options.map { it.label }.toTypedArray(), appTheme.ordinal) { dialog, index ->
+                dialog.dismiss()
+                changeTheme(options[index])
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun changeTheme(selected: AppTheme) {
+        if (selected == appTheme) return
         saveCurrentScrollPosition()
         val previousScrollX = tableHorizontal.scrollX
         val previousOracle = oracleView
         (previousOracle?.parent as? ViewGroup)?.removeView(previousOracle)
-        darkTheme = !darkTheme
-        appPreferences.darkTheme = darkTheme
+        appTheme = selected
+        appPreferences.appTheme = selected
         applyActivityTheme()
         applySystemColors()
         cartonBoxFilterButtons.clear()
@@ -2573,7 +2585,7 @@ class MainActivity : Activity() {
                 if (sortDescending) " ▼" else " ▲"
             } else ""
             val cell = cellView(
-                displayHeader(table, header) + suffix, HEADER_BG, Color.WHITE, true, column, columnWidths,
+                displayHeader(table, header) + suffix, appTheme.headerBackground, Color.WHITE, true, column, columnWidths,
             )
             if (restrictColumns && column !in firstFocusedColumn..lastFocusedColumn) cell.visibility = View.GONE
             cell.setOnClickListener {
@@ -3093,7 +3105,6 @@ class MainActivity : Activity() {
         private const val STATE_BARCODE_IMAGE_FORMAT = "barcode_image_format"
         private const val STATE_TEXT_PHOTO_NAME = "text_photo_name"
         private const val SEARCH_DEBOUNCE_MS = 180L
-        private val HEADER_BG = Color.rgb(38, 57, 82)
         private val BORDER = Color.rgb(222, 228, 235)
         private val ALTERNATE_BG = Color.rgb(247, 249, 252)
         private val PAINTED_BG = Color.rgb(255, 190, 110)
