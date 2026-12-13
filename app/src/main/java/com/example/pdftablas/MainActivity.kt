@@ -1005,19 +1005,27 @@ class MainActivity : Activity() {
         val next = value.coerceIn(if (isTablet && fitToScreen) 0.01f else minimumZoom, maximumZoom)
         if (abs(next - zoom) < 0.015f) return
         zoom = next
-        if (isTablet && !fitToScreen) {
-            current?.takeIf { !it.fullView && (tableColumnsFixed || it.shortagesMode) }?.let {
-                appPreferences.saveTabletZoom(it.shortagesMode, zoom)
-            }
-        }
+        // Un zoom manual desactiva "Fijar" y "Faltantes"; un solo toque los vuelve a activar.
+        val released = !fitToScreen && releaseCenteredModes()
         if (::zoomLabel.isInitialized) zoomLabel.text = "${(zoom * 100).roundToInt()}%"
         renderTable()
-        if (::tableHorizontal.isInitialized) {
+        if (::tableHorizontal.isInitialized && !released) {
             tableHorizontal.post {
                 if (tableColumnsFixed) scrollToInitialColumns()
                 else tableHorizontal.scrollTo(0, 0)
             }
         }
+    }
+
+    private fun releaseCenteredModes(): Boolean {
+        val table = current ?: return false
+        if (!table.columnsFixed && !table.shortagesMode) return false
+        table.shortagesMode = false
+        table.columnsFixed = false
+        if (::tableHorizontal.isInitialized) tableHorizontal.horizontalScrollLocked = false
+        refreshAdjustButton()
+        refreshShortagesButton()
+        return true
     }
 
     private fun toggleTableColumnsFixed() {
