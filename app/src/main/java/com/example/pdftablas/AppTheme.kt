@@ -14,14 +14,6 @@ enum class AppTheme(
 ) {
     LIGHT("Claro", false),
     DARK("Oscuro", true),
-    EVERFOREST(
-        "Everforest", true, hex("#425047"),
-        darkPalette(
-            text = "#D3C6AA", muted = "#9DA9A0", background = "#232A2E", surface = "#2D353B",
-            alternate = "#343F44", border = "#4F585E", button = "#3D484D", active = "#425047",
-            accent = "#A7C080", sum = "#3A515D", painted = "#6B4A33", blue = "#7FBBB3", red = "#E67E80",
-        ),
-    ),
     GRUVBOX(
         "Gruvbox Dark", true, hex("#504945"),
         darkPalette(
@@ -46,12 +38,52 @@ enum class AppTheme(
             accent = "#7AA2F7", sum = "#2E4A7D", painted = "#6E4A2F", blue = "#7DCFFF", red = "#F7768E",
         ),
     ),
-    ROSE_PINE_DAWN(
-        "Rosé Pine Dawn", false, hex("#286983"),
-        lightPalette(
-            text = "#575279", muted = "#6E6A86", background = "#FAF4ED", surface = "#FFFAF3",
-            alternate = "#F4EDE8", border = "#DFDAD9", button = "#F2E9E1", active = "#E4D7EA",
-            accent = "#907AA9", sum = "#CFE3E6", painted = "#F4C99B", blue = "#286983", red = "#A4526A",
+    CARMESI(
+        "Carmesí", true, hex("#8B1E2D"),
+        darkPalette(
+            text = "#F5E6E8", muted = "#C4A3A8", background = "#120A0C", surface = "#1C0F12",
+            alternate = "#271519", border = "#4D272E", button = "#35191F", active = "#7A1F2B",
+            accent = "#FF4D5E", sum = "#5A2A45", painted = "#6E4A1E", blue = "#8CC8FF", red = "#FF7A85",
+        ),
+    ),
+    VINO(
+        "Vino", true, hex("#6B2D42"),
+        darkPalette(
+            text = "#EBDDE0", muted = "#B89DA4", background = "#1C1216", surface = "#261920",
+            alternate = "#30212A", border = "#50353F", button = "#3A2730", active = "#6B2D42",
+            accent = "#C9728A", sum = "#4A3A5E", painted = "#6E4A2A", blue = "#9CC3E6", red = "#F0929C",
+        ),
+    ),
+    OCEANO(
+        "Océano", true, hex("#14507A"),
+        darkPalette(
+            text = "#E0EEF7", muted = "#98B4C8", background = "#07141F", surface = "#0C1F2E",
+            alternate = "#12293C", border = "#24465F", button = "#163248", active = "#14507A",
+            accent = "#4FC3F7", sum = "#1F5C6B", painted = "#6B4A2B", blue = "#81D4FA", red = "#FF8A8A",
+        ),
+    ),
+    AZUL_ELECTRICO(
+        "Azul eléctrico", true, hex("#1746C8"),
+        darkPalette(
+            text = "#EAF0FF", muted = "#9FAFD6", background = "#05070F", surface = "#0B0F1C",
+            alternate = "#121829", border = "#26345C", button = "#151D36", active = "#1746C8",
+            accent = "#3D8BFF", sum = "#23407A", painted = "#704620", blue = "#6FB1FF", red = "#FF7D8E",
+        ),
+    ),
+    ESMERALDA(
+        "Esmeralda", true, hex("#14664C"),
+        darkPalette(
+            text = "#E2F2EA", muted = "#9BBCAE", background = "#08150F", surface = "#0E2018",
+            alternate = "#142B21", border = "#27493A", button = "#173327", active = "#14664C",
+            accent = "#4ADE9C", sum = "#1E5560", painted = "#6B4E24", blue = "#86CFE8", red = "#FF8C85",
+        ),
+    ),
+    HACKER(
+        "Hacker", true, hex("#0F5A1E"),
+        darkPalette(
+            text = "#5CFF7A", muted = "#3FBF59", background = "#000000", surface = "#050B06",
+            alternate = "#0A150C", border = "#1C4A26", button = "#0C1C0F", active = "#0F5A1E",
+            accent = "#39FF14", sum = "#0D4A4A", painted = "#5A4A10", blue = "#5CE1FF", red = "#FF6B6B",
         ),
     ),
 }
@@ -79,36 +111,4 @@ private fun darkPalette(
     Color.rgb(113, 69, 33) to hex(painted), // celdas marcadas
     Color.rgb(140, 190, 255) to hex(blue),
     Color.rgb(255, 130, 130) to hex(red),
-)
-
-private fun lightPalette(
-    text: String, muted: String, background: String, surface: String, alternate: String,
-    border: String, button: String, active: String, accent: String, sum: String,
-    painted: String, blue: String, red: String,
-): Map<Int, Int> = mapOf(
-    Color.rgb(34, 45, 59) to hex(text),
-    Color.rgb(45, 55, 72) to hex(text), // iconos
-    Color.rgb(38, 57, 82) to hex(text), // botones y pestañas
-    Color.rgb(24, 38, 58) to hex(text), // Oracle WMS
-    Color.rgb(78, 94, 112) to hex(muted),
-    Color.rgb(90, 100, 112) to hex(muted),
-    Color.rgb(100, 115, 135) to hex(muted),
-    Color.rgb(70, 80, 95) to hex(muted),
-    Color.rgb(245, 247, 250) to hex(background),
-    Color.WHITE to hex(surface),
-    Color.rgb(247, 249, 252) to hex(alternate),
-    Color.rgb(222, 228, 235) to hex(border),
-    Color.rgb(215, 222, 231) to hex(border),
-    Color.rgb(218, 225, 233) to hex(border),
-    Color.rgb(198, 205, 214) to hex(border),
-    Color.rgb(230, 233, 237) to hex(button),
-    Color.rgb(190, 218, 247) to hex(active),
-    Color.rgb(104, 151, 199) to hex(accent),
-    Color.rgb(224, 235, 248) to hex(active),
-    Color.rgb(139, 165, 195) to hex(accent),
-    Color.rgb(189, 221, 255) to hex(sum),
-    Color.rgb(255, 190, 110) to hex(painted),
-    Color.rgb(25, 82, 175) to hex(blue),
-    Color.rgb(25, 100, 177) to hex(blue),
-    Color.rgb(190, 35, 35) to hex(red),
 )
