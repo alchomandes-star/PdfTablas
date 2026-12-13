@@ -34,7 +34,6 @@ import android.util.Log
 import android.view.Gravity
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
-import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -47,6 +46,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -170,7 +170,6 @@ class MainActivity : Activity() {
     private lateinit var statusGroup: LinearLayout
     private lateinit var matchCounter: TextView
     private lateinit var searchSettingsButton: ImageButton
-    private lateinit var zoomDetector: ScaleGestureDetector
     private lateinit var tableTabsScroll: HorizontalScrollView
     private lateinit var tableTabs: LinearLayout
     private lateinit var searchInput: EditText
@@ -206,12 +205,6 @@ class MainActivity : Activity() {
         pendingTextPhotoName = savedInstanceState?.getString(STATE_TEXT_PHOTO_NAME)
         PDFBoxResourceLoader.init(applicationContext)
         buildUi()
-        zoomDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                setZoom(zoom * detector.scaleFactor)
-                return true
-            }
-        })
         refresh()
         if (savedInstanceState == null) openIncomingPdf(intent)
     }
@@ -315,6 +308,42 @@ class MainActivity : Activity() {
         } finally {
             attributes.recycle()
         }
+    }
+
+    /** Menú desplegable de solo iconos: abrir archivo, tema y borrar descargas. */
+    private fun showOptionsMenu(anchor: View) {
+        val menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setBackground(background(themeSurfaceColor, themed(Color.rgb(215, 222, 231), themeBorderColor), 10))
+        }
+        val popup = PopupWindow(
+            menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true,
+        )
+        popup.elevation = dp(8).toFloat()
+        fun addOption(icon: Int, description: String, action: () -> Unit) {
+            menu.addView(ImageButton(this).apply {
+                setImageResource(icon)
+                setColorFilter(themeIconColor)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                setBackgroundColor(Color.TRANSPARENT)
+                contentDescription = description
+                setOnClickListener {
+                    popup.dismiss()
+                    action()
+                }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }
+        addOption(R.drawable.ic_folder_open, "Abrir archivo") { openFiles() }
+        addOption(
+            R.drawable.ic_theme,
+            if (darkTheme) "Activar modo claro" else "Activar modo oscuro",
+        ) { toggleTheme() }
+        addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
+            confirmDeleteWmsDownloads()
+        }
+        popup.showAsDropDown(anchor)
     }
 
     private fun toggleTheme() {
@@ -421,11 +450,6 @@ class MainActivity : Activity() {
         parsePdfs(listOf(uri))
     }
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (::zoomDetector.isInitialized) zoomDetector.onTouchEvent(event)
-        return super.dispatchTouchEvent(event)
-    }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun buildUi() {
@@ -444,6 +468,8 @@ class MainActivity : Activity() {
         topBar.addView(compactButton("Oracle WMS") { showOracle() }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, dp(36),
         ))
+        // En celular, este espacio empuja los botones de escaneo a la derecha.
+        if (!isTablet) topBar.addView(View(this), LinearLayout.LayoutParams(0, dp(36), 1f))
         topBar.addView(ImageButton(this).apply {
             setImageResource(R.drawable.ic_camera_scan)
             setColorFilter(themeIconColor)
@@ -514,34 +540,16 @@ class MainActivity : Activity() {
                 setOnClickListener { searchTypedLpn() }
             }, LinearLayout.LayoutParams(dp(44), dp(40)))
             topBar.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(36)))
-        } else {
-            topBar.addView(View(this), LinearLayout.LayoutParams(0, dp(36), 1f))
         }
         topBar.addView(ImageButton(this).apply {
-            setImageResource(R.drawable.ic_theme)
+            setImageResource(R.drawable.ic_options)
             setColorFilter(themeIconColor)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = if (darkTheme) "Activar modo claro" else "Activar modo oscuro"
-            setOnClickListener { toggleTheme() }
-        }, LinearLayout.LayoutParams(dp(36), dp(36)))
-        topBar.addView(ImageButton(this).apply {
-            setImageResource(android.R.drawable.ic_menu_delete)
-            setColorFilter(themeIconColor)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = "Borrar descargas de WMS"
-            setOnClickListener { confirmDeleteWmsDownloads() }
+            contentDescription = "Más opciones"
+            setOnClickListener { showOptionsMenu(this) }
         }, LinearLayout.LayoutParams(dp(40), dp(36)))
-        topBar.addView(button("Abrir archivo") { openFiles() }.apply {
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(6), 0, dp(6), 0)
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(34),
-        ))
         root.addView(topBar)
 
         tableTabsScroll = HorizontalScrollView(this).apply {
@@ -918,7 +926,7 @@ class MainActivity : Activity() {
     }
 
     private fun savedTabletZoom(table: PdfTable): Float =
-            appPreferences.tabletZoom(table.shortagesMode, TABLET_FOCUSED_ZOOM)
+        appPreferences.tabletZoom(table.shortagesMode, TABLET_FOCUSED_ZOOM)
 
     private fun row() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -1071,7 +1079,7 @@ class MainActivity : Activity() {
         }
         val column = table?.headers?.indexOf("Faltantes") ?: -1
         val hasShortages = column >= 0 && table != null &&
-            table.rows.any { it.getOrElse(column) { "" }.isNotBlank() }
+                table.rows.any { it.getOrElse(column) { "" }.isNotBlank() }
         onlyShortagesCheck.visibility = if (hasShortages) View.VISIBLE else View.GONE
         if (!hasShortages && onlyShortagesCheck.isChecked) {
             syncingShortageFilter = true
@@ -1197,8 +1205,8 @@ class MainActivity : Activity() {
             .setTitle("Borrar descargas de WMS")
             .setMessage(
                 "Se borrarán permanentemente los PDF y archivos de Excel descargados por WMS " +
-                    "en esta app. Los archivos fuera de esta carpeta no se borrarán y las " +
-                    "pestañas abiertas permanecerán visibles. ¿Deseas continuar?",
+                        "en esta app. Los archivos fuera de esta carpeta no se borrarán y las " +
+                        "pestañas abiertas permanecerán visibles. ¿Deseas continuar?",
             )
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Continuar") { _, _ ->
@@ -1206,7 +1214,7 @@ class MainActivity : Activity() {
                     .setTitle("Confirmar eliminación")
                     .setMessage(
                         "Esta acción no se puede deshacer. ¿Confirmas que quieres borrar " +
-                            "permanentemente las descargas de WMS?",
+                                "permanentemente las descargas de WMS?",
                     )
                     .setNegativeButton("Cancelar", null)
                     .setPositiveButton("Borrar") { _, _ -> deleteWmsDownloads() }
@@ -1811,7 +1819,11 @@ class MainActivity : Activity() {
                         columnsFixed = true,
                         shortagesMode = false,
                         fullView = false,
-                    )
+                    ).apply {
+                        // Orden inicial: Nro Cajas de mayor a menor.
+                        sortedColumn = headers.indexOf("Nro Cajas")
+                        sortDescending = true
+                    }
                 } catch (error: Exception) {
                     Log.e("MainActivity", "No se pudo leer el archivo seleccionado.", error)
                     errors += "${displayName(uri)}: ${error.message ?: "error de lectura"}"
@@ -2099,10 +2111,10 @@ class MainActivity : Activity() {
         if (!::filterIndicator.isInitialized) return
         val hasActiveFilters =
             (onlyMatches && query.isNotBlank()) ||
-                onlyMarked ||
-                onlyUnmarked ||
-                (onlyShortages && current?.headers?.contains("Faltantes") == true) ||
-                cartonBoxFilters.isNotEmpty()
+                    onlyMarked ||
+                    onlyUnmarked ||
+                    (onlyShortages && current?.headers?.contains("Faltantes") == true) ||
+                    cartonBoxFilters.isNotEmpty()
         filterIndicator.visibility = if (hasActiveFilters) View.VISIBLE else View.GONE
     }
 
@@ -2214,9 +2226,9 @@ class MainActivity : Activity() {
         val lastColumn = if (full) widths.lastIndex else focusedLastColumn(table)
         if (firstColumn < 0 || lastColumn < firstColumn) return 1f
         val focusedWidth = widths.slice(firstColumn..lastColumn).sum() +
-            if (full) 0 else (FOCUSED_FIRST_COLUMN_MIN_WIDTH_DP - widths[firstColumn]).coerceAtLeast(0)
+                if (full) 0 else (FOCUSED_FIRST_COLUMN_MIN_WIDTH_DP - widths[firstColumn]).coerceAtLeast(0)
         val availableDp = (tableHorizontal.width - dp(12)).toFloat() /
-            resources.displayMetrics.density
+                resources.displayMetrics.density
         if (focusedWidth <= 0 || availableDp <= 0f) return 1f
         val minimumZoom = if (table.shortagesMode) 0.25f else 0.5f
         return if (isTablet && full) availableDp / focusedWidth
@@ -2406,11 +2418,11 @@ class MainActivity : Activity() {
         val firstFocusedColumn = focusedFirstColumn(table)
         val lastFocusedColumn = focusedLastColumn(table)
         val restrictColumns = isTablet && table.columnsFixed &&
-            firstFocusedColumn >= 0 && lastFocusedColumn >= firstFocusedColumn
+                firstFocusedColumn >= 0 && lastFocusedColumn >= firstFocusedColumn
         if (restrictColumns && tableHorizontal.width > 0) {
             val focusedWidth = (firstFocusedColumn..lastFocusedColumn).sumOf { columnWidths[it] }
             val availableDp = (tableHorizontal.width - dp(12)) /
-                resources.displayMetrics.density / zoom
+                    resources.displayMetrics.density / zoom
             val extraWidth = (availableDp.toInt() - focusedWidth - (lastFocusedColumn - firstFocusedColumn + 1))
                 .coerceAtLeast(0)
             if (focusedWidth > 0 && extraWidth > 0) {
@@ -2549,7 +2561,7 @@ class MainActivity : Activity() {
             val otherFocusedColumn = focusedFirstColumn(other)
             for (column in widths.indices) {
                 val otherColumn = if (column == focusedColumn) otherFocusedColumn
-                    else other.headers.indexOf(table.headers[column])
+                else other.headers.indexOf(table.headers[column])
                 if (otherColumn >= 0) widths[column] = max(widths[column], otherWidths[otherColumn])
             }
         }

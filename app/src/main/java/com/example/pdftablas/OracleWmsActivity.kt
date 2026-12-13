@@ -30,6 +30,8 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.util.Log
 import android.view.Gravity
 import android.view.ContextThemeWrapper
@@ -124,6 +126,7 @@ class OracleWmsView(
     private val downloadStartTimeout = Runnable {
         if (running && awaitingDownloadStart && pendingDownloadId == null) {
             endFlow("Oracle no inició la descarga después del clic único.")
+            vibrate(success = false)
         }
     }
 
@@ -680,10 +683,48 @@ class OracleWmsView(
 
     private fun fail(id: Int, message: String) {
         if (!isCurrent(id)) return
-        Log.w(TAG, "FALLO: $message")
-        dumpUi()
-        // El mismo texto (con diagnóstico) se muestra en pantalla y se reporta.
-        endFlow("$message [$viewportDiagnostics]")
+        webView.evaluateJavascript(LOGIN_VISIBLE_SCRIPT) { raw ->
+            if (!isCurrent(id)) return@evaluateJavascript
+            if (decodeJs(raw) == "true") {
+                sessionExpired()
+            } else {
+                Log.w(TAG, "FALLO: $message")
+                dumpUi()
+                // El mismo texto (con diagnóstico) se muestra en pantalla y se reporta.
+                endFlow("$message [$viewportDiagnostics]")
+                vibrate(success = false)
+            }
+        }
+    }
+
+    /** Durante los pasos, detecta si Oracle volvió a pedir la contraseña. */
+    private fun checkSessionExpired(id: Int) {
+        webView.evaluateJavascript(LOGIN_VISIBLE_SCRIPT) { raw ->
+            if (isCurrent(id) && decodeJs(raw) == "true") sessionExpired()
+        }
+    }
+
+    private fun sessionExpired() {
+        endFlow("La sesión de Oracle expiró. Inicia sesión y repite la búsqueda.")
+        vibrate(success = false)
+        showOracle()
+    }
+
+    /** Un pulso corto si terminó bien; dos pulsos si falló. */
+    private fun vibrate(success: Boolean) {
+        try {
+            @Suppress("DEPRECATION")
+            val vibrator = host.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            val pattern = if (success) longArrayOf(0, 200) else longArrayOf(0, 300, 150, 300)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, -1)
+            }
+        } catch (error: SecurityException) {
+            Log.w(TAG, "Falta el permiso VIBRATE en el manifiesto.", error)
+        }
     }
 
     private var viewportDiagnostics = "sin datos"
@@ -737,6 +778,7 @@ class OracleWmsView(
                         }
                         fail(id, if (detail != null) "$failMessage ($detail)" else failMessage)
                     } else {
+                        if (attempt % SESSION_CHECK_EVERY == 0) checkSessionExpired(id)
                         onMiss?.invoke(attempt, result)
                         handler.postDelayed(this, intervalMs)
                     }
@@ -785,12 +827,7 @@ class OracleWmsView(
     private fun checkOracleSession(id: Int) {
         if (!isCurrent(id) || !waitingForOracleLoad || !oraclePageLoaded) return
         webView.evaluateJavascript(
-            """(function() {
-                var fields = document.querySelectorAll('input[type="password"]');
-                return Array.prototype.some.call(fields, function(field) {
-                    return field.getClientRects().length > 0;
-                });
-            })()""",
+            LOGIN_VISIBLE_SCRIPT,
         ) { raw ->
             if (!isCurrent(id) || !waitingForOracleLoad || !oraclePageLoaded) return@evaluateJavascript
             if (decodeJs(raw) == "true") {
@@ -1369,6 +1406,7 @@ class OracleWmsView(
                             currentLpn
                         } else null
                         endFlow("$fileType listo; abriendo tabla...")
+                        vibrate(success = true)
                         openDocument(uri, requestedLpn)
                     }
                 }
@@ -1377,10 +1415,12 @@ class OracleWmsView(
                         cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON),
                     )
                     endFlow("Oracle no pudo descargar el archivo (código $reason).")
+                    vibrate(success = false)
                 }
                 else -> {
                     if (downloadAttempts >= MAX_DOWNLOAD_ATTEMPTS) {
                         endFlow("La descarga tardó demasiado.")
+                        vibrate(success = false)
                     } else {
                         handler.postDelayed(downloadPoll, DOWNLOAD_POLL_INTERVAL_MS)
                     }
@@ -1462,6 +1502,11 @@ class OracleWmsView(
         private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L
         private const val MAX_DOWNLOAD_ATTEMPTS = 360
         private const val MAX_LOAD_RETRIES = 5
+        private const val SESSION_CHECK_EVERY = 4
+        private const val LOGIN_VISIBLE_SCRIPT =
+            "(function(){return Array.prototype.some.call(" +
+                    "document.querySelectorAll('input[type=\"password\"]')," +
+                    "function(f){return f.getClientRects().length>0;});})()"
         private const val OLD_DOWNLOAD_AGE_MS = 7L * 24 * 60 * 60 * 1000
     }
 }
