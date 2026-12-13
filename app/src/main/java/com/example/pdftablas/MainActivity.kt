@@ -34,6 +34,8 @@ import android.util.Log
 import android.view.Gravity
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -69,6 +71,7 @@ import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -107,6 +110,91 @@ private class LockableHorizontalScrollView(context: Context) : HorizontalScrollV
     override fun onTouchEvent(event: MotionEvent): Boolean =
         if (horizontalScrollLocked) false else super.onTouchEvent(event)
 }
+
+// ScrollView vertical que además mueve la tabla en horizontal, para poder arrastrar en diagonal.
+// Con las columnas fijadas se comporta como un ScrollView normal.
+private class TwoAxisScrollView(
+    context: Context,
+    private val horizontal: LockableHorizontalScrollView,
+) : ScrollView(context) {
+    private val configuration = ViewConfiguration.get(context)
+    private var velocityTracker: VelocityTracker? = null
+    private var pointerId = 0
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var dragging = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (horizontal.horizontalScrollLocked) {
+            dragging = false
+            return super.dispatchTouchEvent(event)
+        }
+        var flingVelocity = 0
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragging = false
+                startTracking(event, 0)
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> startTracking(event, event.actionIndex)
+            MotionEvent.ACTION_POINTER_UP ->
+                if (event.getPointerId(event.actionIndex) == pointerId) {
+                    startTracking(event, if (event.actionIndex == 0) 1 else 0)
+                }
+        }
+        velocityTracker?.addMovement(event)
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            val index = event.findPointerIndex(pointerId)
+            if (index >= 0) {
+                val x = event.getX(index)
+                if (!dragging && hypot(x - downX, event.getY(index) - downY) > configuration.scaledTouchSlop) {
+                    dragging = true
+                    lastX = x
+                }
+                if (dragging) {
+                    val delta = (lastX - x).roundToInt()
+                    horizontal.scrollBy(delta, 0)
+                    lastX -= delta
+                }
+            }
+        } else if (event.actionMasked == MotionEvent.ACTION_UP && dragging) {
+            velocityTracker?.let {
+                it.computeCurrentVelocity(1000, configuration.scaledMaximumFlingVelocity.toFloat())
+                val velocity = it.getXVelocity(pointerId)
+                if (abs(velocity) > configuration.scaledMinimumFlingVelocity) flingVelocity = -velocity.roundToInt()
+            }
+        }
+        val handled = super.dispatchTouchEvent(event)
+        if (flingVelocity != 0) horizontal.fling(flingVelocity)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            dragging = false
+            velocityTracker?.recycle()
+            velocityTracker = null
+        }
+        return handled
+    }
+
+    private fun startTracking(event: MotionEvent, index: Int) {
+        pointerId = event.getPointerId(index)
+        downX = event.getX(index)
+        downY = event.getY(index)
+        lastX = downX
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        val vertical = super.onInterceptTouchEvent(event)
+        return vertical || (dragging && event.actionMasked == MotionEvent.ACTION_MOVE)
+    }
+
+    // El desplazamiento horizontal no debe quedarse solo con el gesto.
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (disallowIntercept && !horizontal.horizontalScrollLocked) return
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+}
+
 class MainActivity : Activity() {
     internal var darkTheme = false
         private set
@@ -834,7 +922,7 @@ class MainActivity : Activity() {
             onViewportWidthChanged = { reframeColumns() }
             setBackground(background(themeSurfaceColor, themed(Color.rgb(218, 225, 233), themeBorderColor), 12))
         }
-        tableScroll = ScrollView(this).apply {
+        tableScroll = TwoAxisScrollView(this, tableHorizontal).apply {
             isFillViewport = true
             addView(tableHorizontal)
         }
@@ -1004,12 +1092,19 @@ class MainActivity : Activity() {
         val maximumZoom = if (isTablet) maxOf(1.6f, zoom, if (fitToScreen) value else 1.6f) else 1.6f
         val next = value.coerceIn(if (isTablet && fitToScreen) 0.01f else minimumZoom, maximumZoom)
         if (abs(next - zoom) < 0.015f) return
+        // En un zoom manual se recuerda lo que está al centro, para que siga ahí.
+        val manual = !fitToScreen && ::tableHorizontal.isInitialized
+        val horizontalAnchor = if (manual) captureHorizontalAnchor() else null
+        val verticalAnchor = if (manual && tableScroll.scrollY > 0) captureVerticalAnchor() else null
         zoom = next
         // Un zoom manual desactiva "Fijar" y "Faltantes"; un solo toque los vuelve a activar.
-        val released = !fitToScreen && releaseCenteredModes()
+        if (!fitToScreen) releaseCenteredModes()
         if (::zoomLabel.isInitialized) zoomLabel.text = "${(zoom * 100).roundToInt()}%"
         renderTable()
-        if (::tableHorizontal.isInitialized && !released) {
+        if (manual) {
+            horizontalAnchor?.let { restoreHorizontalAnchor(it) }
+            verticalAnchor?.let { restoreVerticalAnchor(it) }
+        } else if (::tableHorizontal.isInitialized) {
             tableHorizontal.post {
                 if (tableColumnsFixed) scrollToInitialColumns()
                 else tableHorizontal.scrollTo(0, 0)
@@ -1017,15 +1112,40 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun releaseCenteredModes(): Boolean {
-        val table = current ?: return false
-        if (!table.columnsFixed && !table.shortagesMode) return false
+    // Devuelve la columna que está al centro y en qué parte de ella cae el centro.
+    private fun captureHorizontalAnchor(): Pair<Int, Float>? {
+        val header = tableContainer.getChildAt(0) as? ViewGroup ?: return null
+        val center = tableHorizontal.scrollX + tableHorizontal.width / 2f - header.left
+        for (column in 0 until header.childCount) {
+            val cell = header.getChildAt(column)
+            if (cell.width <= 0) continue
+            if (center < cell.right || column == header.childCount - 1) {
+                return column to ((center - cell.left) / cell.width).coerceIn(0f, 1f)
+            }
+        }
+        return null
+    }
+
+    private fun restoreHorizontalAnchor(anchor: Pair<Int, Float>) {
+        val table = current
+        tableHorizontal.doOnPreDraw {
+            if (current !== table) return@doOnPreDraw
+            val header = tableContainer.getChildAt(0) as? ViewGroup ?: return@doOnPreDraw
+            val cell = header.getChildAt(anchor.first) ?: return@doOnPreDraw
+            val target = header.left + cell.left + cell.width * anchor.second - tableHorizontal.width / 2f
+            val maxScroll = (tableContainer.width - tableHorizontal.width).coerceAtLeast(0)
+            tableHorizontal.scrollTo(target.roundToInt().coerceIn(0, maxScroll), 0)
+        }
+    }
+
+    private fun releaseCenteredModes() {
+        val table = current ?: return
+        if (!table.columnsFixed && !table.shortagesMode) return
         table.shortagesMode = false
         table.columnsFixed = false
         if (::tableHorizontal.isInitialized) tableHorizontal.horizontalScrollLocked = false
         refreshAdjustButton()
         refreshShortagesButton()
-        return true
     }
 
     private fun toggleTableColumnsFixed() {
