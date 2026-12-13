@@ -79,11 +79,11 @@ enum class AppTheme(
         ),
     ),
     HACKER(
-        "Hacker", true, hex("#0F5A1E"),
+        "Hacker", true, hex("#0E4A1A"),
         darkPalette(
-            text = "#5CFF7A", muted = "#3FBF59", background = "#000000", surface = "#050B06",
-            alternate = "#0A150C", border = "#1C4A26", button = "#0C1C0F", active = "#0F5A1E",
-            accent = "#39FF14", sum = "#0D4A4A", painted = "#5A4A10", blue = "#5CE1FF", red = "#FF6B6B",
+            text = "#4FC266", muted = "#3B9450", background = "#000000", surface = "#050B06",
+            alternate = "#0A150C", border = "#1C4A26", button = "#0C1C0F", active = "#0E4A1A",
+            accent = "#2E9E45", sum = "#0D4A4A", painted = "#5A4A10", blue = "#5CE1FF", red = "#FF6B6B",
         ),
     ),
 }

@@ -8,11 +8,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -194,6 +201,30 @@ private class TwoAxisScrollView(
         if (disallowIntercept && !horizontal.horizontalScrollLocked) return
         super.requestDisallowInterceptTouchEvent(disallowIntercept)
     }
+}
+
+private class BarcodeIcon(color: Int, private val width: Int, private val height: Int) : Drawable() {
+    private val paint = Paint().apply { this.color = color }
+
+    override fun draw(canvas: Canvas) {
+        // Posiciones pares: barras; impares: espacios.
+        val widths = intArrayOf(2, 1, 1, 1, 3, 1, 1, 2, 2, 1, 1, 1, 2)
+        val unit = bounds.width() / widths.sum().toFloat()
+        var x = bounds.left.toFloat()
+        widths.forEachIndexed { index, size ->
+            if (index % 2 == 0) {
+                canvas.drawRect(x, bounds.top.toFloat(), x + size * unit, bounds.bottom.toFloat(), paint)
+            }
+            x += size * unit
+        }
+    }
+
+    override fun getIntrinsicWidth() = width
+    override fun getIntrinsicHeight() = height
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
 class MainActivity : Activity() {
@@ -418,7 +449,7 @@ class MainActivity : Activity() {
         popup.elevation = dp(8).toFloat()
         fun addOption(icon: Int, description: String, action: () -> Unit) {
             menu.addView(ImageButton(this).apply {
-                setImageResource(icon)
+                if (icon != 0) setImageResource(icon)
                 setColorFilter(themeIconColor)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -437,6 +468,12 @@ class MainActivity : Activity() {
             else android.R.drawable.ic_lock_silent_mode,
             if (sounds.enabled) "Desactivar sonidos" else "Activar sonidos",
         ) { toggleSounds() }
+        addOption(0, "Código de barras del LPN") { showBarcode() }
+        // El icono se dibuja con el propio generador, sin archivos de imagen.
+        (menu.getChildAt(menu.childCount - 1) as ImageButton).apply {
+            setImageDrawable(BarcodeIcon(themeIconColor, dp(28), dp(22)))
+            clearColorFilter()
+        }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
         }
@@ -623,12 +660,12 @@ class MainActivity : Activity() {
                 isSingleLine = true
                 textSize = 14f
                 setTextColor(themeIconColor)
-                setHintTextColor(Color.GRAY)
+                setHintTextColor(themeMutedColor)
                 imeOptions = EditorInfo.IME_ACTION_SEARCH
                 setPadding(dp(10), 0, dp(10), 0)
                 background = GradientDrawable().apply {
                     cornerRadius = dp(8).toFloat()
-                    setStroke(dp(1), Color.GRAY)
+                    setStroke(dp(1), themeBorderColor)
                     setColor(Color.TRANSPARENT)
                 }
             }
@@ -689,6 +726,8 @@ class MainActivity : Activity() {
         searchInput = EditText(this).apply {
             hint = "Buscar palabras..."
             isSingleLine = true
+            setTextColor(themeTextColor)
+            setHintTextColor(themeMutedColor)
             textSize = 14f
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setPadding(dp(10), 0, dp(34), 0)
@@ -756,7 +795,7 @@ class MainActivity : Activity() {
             text = "100%"
             textSize = if (isTablet) 11f else 10f
             gravity = Gravity.CENTER
-            setTextColor(themeMutedColor)
+            setTextColor(themeTextColor)
         }
         searchRow.addView(zoomLabel, LinearLayout.LayoutParams(dp(42), dp(40)))
         searchRow.addView(button("+") { setZoom(zoom + 0.1f) }, LinearLayout.LayoutParams(
@@ -795,6 +834,7 @@ class MainActivity : Activity() {
         }
         // Solo suena cuando lo toca el usuario, no cuando la app cambia la casilla.
         onlyMatchesCheck.setOnClickListener { sounds.play(if (onlyMatchesCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
+        styleCheckBox(onlyMatchesCheck)
         options.addView(onlyMatchesCheck)
         onlyUnmarkedCheck = CheckBox(this).apply {
             text = "No marcados"
@@ -815,6 +855,7 @@ class MainActivity : Activity() {
             }
         }
         onlyUnmarkedCheck.setOnClickListener { sounds.play(if (onlyUnmarkedCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
+        styleCheckBox(onlyUnmarkedCheck)
         options.addView(onlyUnmarkedCheck)
         onlyShortagesCheck = CheckBox(this).apply {
             text = "Faltantes"
@@ -829,6 +870,7 @@ class MainActivity : Activity() {
             }
         }
         onlyShortagesCheck.setOnClickListener { sounds.play(if (onlyShortagesCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
+        styleCheckBox(onlyShortagesCheck)
         options.addView(onlyShortagesCheck)
         options.addView(compactButton("Marcar halladas") { confirmMatches() })
         onlyMarkedCheck = CheckBox(this).apply {
@@ -850,6 +892,7 @@ class MainActivity : Activity() {
             }
         }
         onlyMarkedCheck.setOnClickListener { sounds.play(if (onlyMarkedCheck.isChecked) AppSounds.Sound.ON else AppSounds.Sound.OFF) }
+        styleCheckBox(onlyMarkedCheck)
         options.addView(onlyMarkedCheck)
         options.addView(compactButton("Deshacer") { undo() })
         options.addView(compactButton("Borrar") { chooseWhatToClear() })
@@ -1079,6 +1122,7 @@ class MainActivity : Activity() {
             textSize = 12f
             isAllCaps = false
             setOnClickListener { action() }
+            styleControl(this)
         }
 
     private fun compactButton(label: String, action: () -> Unit) =
@@ -1093,7 +1137,35 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT, if (isTablet) dp(40) else dp(32),
             )
             setOnClickListener { action() }
+            styleControl(this)
         }
+
+    // Pinta un botón con los colores del tema, conservando su relleno interior.
+    private fun styleControl(button: Button) {
+        val left = button.paddingLeft
+        val right = button.paddingRight
+        val shape = background(
+            themed(Color.rgb(230, 233, 237), Color.rgb(49, 59, 72)),
+            themed(Color.rgb(198, 205, 214), Color.rgb(85, 98, 114)),
+            4,
+        )
+        val pressed = themed(Color.rgb(104, 151, 199), Color.rgb(116, 172, 226))
+        button.background = RippleDrawable(
+            ColorStateList.valueOf(pressed), InsetDrawable(shape, dp(2), dp(2), dp(2), dp(2)), null,
+        )
+        button.stateListAnimator = null
+        button.setPadding(left, 0, right, 0)
+        button.setTextColor(themed(Color.rgb(38, 57, 82), Color.rgb(232, 236, 243)))
+    }
+
+    private fun styleCheckBox(box: CheckBox) {
+        val checked = themed(Color.rgb(104, 151, 199), Color.rgb(116, 172, 226))
+        box.buttonTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(checked, themeMutedColor),
+        )
+        box.setTextColor(themeTextColor)
+    }
 
     private fun boxColorFilterButton(band: CartonBoxBand) =
         compactButton(band.label) {
@@ -2466,6 +2538,7 @@ class MainActivity : Activity() {
                     7,
                 )
                 setOnClickListener { selectTable(index) }
+                setOnLongClickListener { showTabName(index); true }
             }
             val nameView = TextView(this).apply {
                 text = label
@@ -2476,6 +2549,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setTextColor(themed(Color.rgb(38, 57, 82), themeTextColor))
                 setOnClickListener { selectTable(index) }
+                setOnLongClickListener { showTabName(index); true }
             }
             tab.addView(nameView, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(30),
@@ -2504,6 +2578,63 @@ class MainActivity : Activity() {
             ?: return "Documento ${index + 1}"
         val duplicateCount = tables.count { it.cartonNumber == cartonNumber }
         return if (duplicateCount > 1) "$cartonNumber (${index + 1})" else cartonNumber
+    }
+
+    private fun showTabName(index: Int) {
+        val table = tables.getOrNull(index) ?: return
+        val name = table.cartonNumber ?: tableLabel(index)
+        val text = TextView(this).apply {
+            this.text = name
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(themeTextColor)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(20), dp(16), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Nombre de la pestaña")
+            .setView(text)
+            .setNegativeButton("Cerrar", null)
+            .setPositiveButton("Copiar todo") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("LPN", name))
+                Toast.makeText(this, "Texto copiado.", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showBarcode() {
+        val lpn = current?.cartonNumber
+        if (lpn == null || !Code128.canEncode(lpn)) {
+            sounds.play(AppSounds.Sound.ERROR)
+            Toast.makeText(this, "La pestaña actual no tiene un LPN.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val maxWidth = minOf(resources.displayMetrics.widthPixels - dp(80), dp(480))
+        // Siempre negro sobre blanco, con cualquier tema, para que el lector lo reconozca.
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(20), 0, dp(12))
+            setBackgroundColor(Color.WHITE)
+            addView(ImageView(this@MainActivity).apply {
+                setImageBitmap(Code128.bitmap(lpn, maxWidth, dp(140)))
+                scaleType = ImageView.ScaleType.CENTER
+                contentDescription = "Código de barras de $lpn"
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = lpn
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setTextColor(Color.BLACK)
+                setTextIsSelectable(true)
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+        AlertDialog.Builder(this)
+            .setView(card)
+            .setPositiveButton("Cerrar", null)
+            .show()
     }
 
     private fun selectTable(index: Int) {
