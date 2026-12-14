@@ -2,6 +2,22 @@ package com.example.pdftablas
 
 /** Scripts JavaScript que el WebView ejecuta sobre la página de Oracle WMS. */
 internal object OracleScripts {
+    // Oracle (Dojo) reacciona a la secuencia completa de puntero y ratón, no solo a click().
+    private const val PRESS_JS = """
+          const press = element => {
+            const r = element.getBoundingClientRect();
+            const o = { bubbles: true, cancelable: true, view: window, button: 0,
+              pointerId: 1, pointerType: 'mouse', isPrimary: true,
+              clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+            if (element.focus) element.focus();
+            element.dispatchEvent(new PointerEvent('pointerdown', o));
+            element.dispatchEvent(new MouseEvent('mousedown', o));
+            element.dispatchEvent(new PointerEvent('pointerup', o));
+            element.dispatchEvent(new MouseEvent('mouseup', o));
+            element.dispatchEvent(new MouseEvent('click', o));
+          };
+    """
+
     val DEBUG_DUMP_SCRIPT = """
         (() => {
           const clean = value => (value || '').replace(/\s+/g, ' ').trim();
@@ -25,6 +41,21 @@ internal object OracleScripts {
             '[role="menuitem"],.x-menu-item,.menu-item,[class*="menuitem"]'
           )).filter(element => visible(element) && clean(element.innerText) === 'cartones');
           if (menuItems.length) return true;
+          $PRESS_JS
+          const treeItem = Array.from(document.querySelectorAll('.dijitTreeLabel[role="treeitem"]'))
+            .some(element => visible(element) && clean(element.textContent) === 'cartones');
+          if (treeItem) return true;
+          const mainMenu = document.getElementById('lgf_main_menu');
+          if (visible(mainMenu)) {
+            // Se pulsa una sola vez: un segundo clic volvería a cerrar el menú.
+            const elapsed = Date.now() - (window.__wmsMenuPressedAt || 0);
+            if (elapsed > 15000) {
+              window.__wmsMenuPressedAt = Date.now();
+              press(mainMenu);
+              return false;
+            }
+            return elapsed > 2500;
+          }
           const targetOf = element => element.closest(clickable) || element;
           const triggers = Array.from(document.querySelectorAll(
             clickable + ',[aria-label],[title],[data-qtip],[class*="hamburger"],' +
@@ -51,6 +82,13 @@ internal object OracleScripts {
         (() => {
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
           const visible = element => !!(element && element.getClientRects().length);
+          $PRESS_JS
+          const treeItem = Array.from(document.querySelectorAll('.dijitTreeLabel[role="treeitem"]'))
+            .find(element => visible(element) && clean(element.textContent) === 'cartones');
+          if (treeItem) {
+            press(treeItem);
+            return true;
+          }
           const candidates = Array.from(document.querySelectorAll(
             '[role="menuitem"],.x-menu-item,a,button,[role="tab"],[onclick],span,div'
           )).filter(element => visible(element) &&
@@ -138,6 +176,14 @@ internal object OracleScripts {
         (() => {
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
           const visible = element => !!(element && element.getClientRects().length);
+          const searchAction = Array.from(document.querySelectorAll(
+            '[name="ObContainerView.common_grid_search_action"]'
+          )).find(visible);
+          const searchInput = searchAction && searchAction.querySelector('input[type="button"]');
+          if (searchInput) {
+            searchInput.click();
+            return true;
+          }
           const clickable =
               'button,a,[role="button"],[onclick],.x-btn,.x-tool,[tabindex]';
           const targetOf = element => element.closest(clickable) || element;
@@ -263,7 +309,9 @@ internal object OracleScripts {
           const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
           if (setter) setter.call(field, query); else field.value = query;
           field.dispatchEvent(new Event('input', { bubbles: true }));
+          field.dispatchEvent(new Event('keyup', { bubbles: true }));
           field.dispatchEvent(new Event('change', { bubbles: true }));
+          field.blur();
           if (clean(field.value) !== clean(query)) {
             return 'No pude escribir el LPN en el filtro «Nro LPN».';
           }
@@ -280,6 +328,16 @@ internal object OracleScripts {
           let field = window.__oracleWmsLpnField;
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
           const visible = element => !!(element && element.getClientRects().length);
+          const labelsBuscar = Array.from(document.querySelectorAll('.dijitButtonText'))
+            .filter(element => visible(element) && clean(element.textContent) === 'buscar');
+          if (labelsBuscar.length === 1) {
+            const widget = labelsBuscar[0].closest('.dijitButton');
+            const input = widget && widget.querySelector('input[type="button"]');
+            if (input && !widget.classList.contains('dijitDisabled')) {
+              input.click();
+              return 'ok';
+            }
+          }
           const selector =
             'button,input[type="button"],input[type="submit"],[role="button"],a,[onclick],' +
             '[class*="x-btn"],[class*="button"],span,div';
@@ -369,6 +427,7 @@ internal object OracleScripts {
             .filter(grid => visible(grid) && clean(grid.innerText).includes('nro lpn'));
           if (!grids.length) return -1;
           const rows = new Set();
+          let otherRows = false;
           for (const grid of grids) {
             const headerSelector = 'th,[role="columnheader"],.x-column-header';
             const headers = Array.from(grid.querySelectorAll(headerSelector)).filter(header =>
@@ -390,9 +449,11 @@ internal object OracleScripts {
               if (visible(row) && rowLpn === searchedLpn) {
                 rows.add(row);
               }
+              if (visible(row) && rowLpn && rowLpn !== searchedLpn) otherRows = true;
             }
           }
-          return rows.size;
+          // Si quedan filas de otros LPN, el filtro todavía no se aplicó.
+          return otherRows ? 0 : rows.size;
         })()
     """.trimIndent()
 
@@ -596,6 +657,39 @@ internal object OracleScripts {
             .replace(/\s+/g, ' ').trim().toLowerCase();
           const visible = element => !!(element && element.getClientRects().length &&
             getComputedStyle(element).visibility === 'visible');
+          // Primero, igual que el comando probado en la consola.
+          const action = Array.from(document.querySelectorAll(
+            '[name="ObContainerView.generate_packing_list"]'
+          )).find(visible);
+          const actionInput = action && action.querySelector('input[type="button"]');
+          if (actionInput) {
+            if (action.classList.contains('dijitDisabled')) return 'button-disabled';
+            const shown = () => {
+              const rect = (action.querySelector('[role="button"]') || action)
+                .getBoundingClientRect();
+              const x = rect.left + rect.width / 2;
+              if (x < 0 || x >= innerWidth) return false;
+              for (let parent = action.parentElement; parent; parent = parent.parentElement) {
+                if (getComputedStyle(parent).overflowX === 'visible') continue;
+                const area = parent.getBoundingClientRect();
+                if (x < area.left || x > area.right) return false;
+              }
+              return true;
+            };
+            const arrow = Array.from(document.querySelectorAll('[id="moveRightBtn"]'))
+              .find(visible);
+            if (!shown() && arrow) {
+              const state = window.__wmsArrow && Date.now() - window.__wmsArrow.at < 3000
+                ? window.__wmsArrow : { presses: 0 };
+              if (state.presses < 20) {
+                arrow.click();
+                window.__wmsArrow = { presses: state.presses + 1, at: Date.now() };
+                return 'moving-toolbar';
+              }
+            }
+            actionInput.click();
+            return 'clicked';
+          }
           const grid = Array.from(document.querySelectorAll('.lgfGridView'))
             .find(element =>
               element.getAttribute('name') === 'ObContainerView.view.ObContainerView' &&
