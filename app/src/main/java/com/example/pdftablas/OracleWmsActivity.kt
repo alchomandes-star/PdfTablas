@@ -1166,14 +1166,22 @@ class OracleWmsView(
 
     private fun clickExportCsv(id: Int) {
         status.text = "Solicitando exportación a CSV..."
-        var target: TapTarget? = null
+        var tapped = false
         retryScript(
             id, "export-csv", CLICK_EXPORT_CSV_SCRIPT,
-            maxAttempts = 30, intervalMs = 350L,
+            maxAttempts = 60, intervalMs = 350L,
             failMessage = "No encontré «Exportar a CSV».",
-            accept = { result -> parseTap(result)?.also { target = it } != null },
+            onMiss = { _, result ->
+                // Un solo toque de respaldo, si el comando no abrió la confirmación.
+                if (!tapped) {
+                    parseTap(result)?.let {
+                        tapped = true
+                        tapWebView(it)
+                    }
+                }
+            },
+            accept = { it == "done" },
         ) {
-            target?.let { tapWebView(it) }
             handler.postDelayed({
                 if (isCurrent(id)) acceptExportConfirmation(id)
             }, 300L)
@@ -1189,6 +1197,7 @@ class OracleWmsView(
             maxAttempts = 120, intervalMs = 500L,
             failMessage = "No pude aceptar la confirmación de exportación.",
             onMiss = { attempt, result ->
+                if (result == "clicked" || result == "waiting-close") dialogSeen = true
                 parseTap(result)?.let { tap ->
                     dialogSeen = true
                     if (attempt - lastTapAttempt >= 4) {

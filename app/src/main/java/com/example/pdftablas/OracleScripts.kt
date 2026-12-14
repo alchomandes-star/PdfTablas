@@ -563,6 +563,7 @@ internal object OracleScripts {
             visible(e) && /\/get_csv\//i.test(new URL(e.href, location.href).pathname)
           );
           window.__oraclePreviousCsvHref = oldLink ? oldLink.href : '';
+          window.__wmsExport = {};
           return 'ok';
         })()
     """.trimIndent()
@@ -585,6 +586,16 @@ internal object OracleScripts {
           if (!visible(button) || button.getAttribute('aria-disabled') === 'true') {
             return 'waiting-export';
           }
+          // Primero por comando; el toque queda como respaldo si el menú no aparece.
+          const state = window.__wmsExport || (window.__wmsExport = {});
+          const widget = window.dijit && dijit.getEnclosingWidget(wrapper);
+          if (!state.menuAt && widget && widget.openDropDown) {
+            state.menuAt = Date.now();
+            widget.focus();
+            widget.openDropDown();
+            return 'waiting-menu';
+          }
+          if (state.menuAt && Date.now() - state.menuAt < 1500) return 'waiting-menu';
           const rect = button.getBoundingClientRect();
           const x = rect.left + rect.width / 2;
           const y = rect.top + rect.height / 2;
@@ -595,12 +606,25 @@ internal object OracleScripts {
 
     val CLICK_EXPORT_CSV_SCRIPT = """
         (() => {
+          const state = window.__wmsExport || (window.__wmsExport = {});
+          const confirming = Array.from(document.querySelectorAll('[role="dialog"]'))
+            .some(e => e.getClientRects().length && getComputedStyle(e).visibility === 'visible' &&
+              /documento.*preparad/i.test(e.innerText || ''));
+          if (confirming) return 'done';
           const wrapper = Array.from(document.querySelectorAll('[name]'))
             .find(e => e.getAttribute('name') === 'ObContainerView.common_grid_export_csv_action' &&
               e.getClientRects().length && getComputedStyle(e).visibility === 'visible');
           const button = wrapper && wrapper.querySelector('[role="button"]');
           if (!button || !button.getClientRects().length ||
               button.getAttribute('aria-disabled') === 'true') return 'waiting';
+          const input = wrapper.querySelector('input[type="button"]');
+          if (!state.csvAt && input) {
+            state.csvAt = Date.now();
+            input.click();
+            return 'clicked';
+          }
+          // Se espera antes del toque de respaldo para no pedir dos veces la exportación.
+          if (state.csvAt && Date.now() - state.csvAt < 5000) return 'waiting';
           const rect = button.getBoundingClientRect();
           const x = rect.left + rect.width / 2;
           const y = rect.top + rect.height / 2;
@@ -620,6 +644,14 @@ internal object OracleScripts {
           const button = wrapper && wrapper.querySelector('[role="button"]');
           if (!button || !button.getClientRects().length ||
               button.getAttribute('aria-disabled') === 'true') return 'waiting-button';
+          const state = window.__wmsExport || (window.__wmsExport = {});
+          const input = wrapper.querySelector('input[type="button"]');
+          if (!state.okAt && input) {
+            state.okAt = Date.now();
+            input.click();
+            return 'clicked';
+          }
+          if (state.okAt && Date.now() - state.okAt < 2000) return 'waiting-close';
           const rect = button.getBoundingClientRect();
           const x = rect.left + rect.width / 2;
           const y = rect.top + rect.height / 2;
