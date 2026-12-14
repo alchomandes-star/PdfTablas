@@ -439,6 +439,7 @@ class OracleWmsView(
             javaScriptEnabled = true
             domStorageEnabled = true
             useWideViewPort = true
+            javaScriptCanOpenWindowsAutomatically = true
             loadWithOverviewMode = true
             setSupportZoom(false)
             builtInZoomControls = false

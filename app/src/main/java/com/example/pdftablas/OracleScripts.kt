@@ -206,6 +206,13 @@ internal object OracleScripts {
         (() => {
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
           $CARTONES_PANEL_JS
+          const namedClear = Array.from(document.querySelectorAll(
+            '[name="ObContainerView.search_pane.clear"]'
+          )).find(visible);
+          if (namedClear) {
+            activate(namedClear.closest('.dijitButton') || namedClear);
+            return 'ok';
+          }
           if (panel) {
             activate(buttonsNamed(panel, 'borrar')[0]);
             return 'ok';
@@ -325,8 +332,11 @@ internal object OracleScripts {
           labels.sort((left, right) =>
             labelPriority(left) - labelPriority(right)
           );
-          let field = null;
-          for (const label of labels) {
+          // Primero, el campo «Nro LPN» de Cartones por su nombre.
+          let field = fields.find(element => element.closest(
+            '[name="to_inventory_id__container_id__container_nbr"]'
+          )) || null;
+          for (const label of field ? [] : labels) {
             const labelFor = label.getAttribute('for');
             if (labelFor) {
               field = fields.find(element => element.id === labelFor);
@@ -497,8 +507,18 @@ internal object OracleScripts {
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
           const searchedLpn = clean(requested).replace(/,+\s*$/, '');
           const visible = element => !!(element && element.getClientRects().length);
-          const grids = Array.from(document.querySelectorAll('table,[role="grid"]'))
-            .filter(grid => visible(grid) && clean(grid.innerText).includes('nro lpn'));
+          const inCartones = element => {
+            const view = element.closest('[name$="View.tab"]');
+            return !view || view.getAttribute('name') === 'ObContainerView.tab';
+          };
+          const allGrids = Array.from(document.querySelectorAll('table,[role="grid"]'))
+            .filter(grid => visible(grid) && inCartones(grid) &&
+              clean(grid.innerText).includes('nro lpn'));
+          // Solo la tabla de Cartones; si Oracle cambia su nombre, las de la pestaña.
+          const named = Array.from(document.querySelectorAll('[name="ObContainerView.grid"]'))
+            .find(visible);
+          const namedGrids = named ? allGrids.filter(grid => named.contains(grid)) : [];
+          const grids = namedGrids.length ? namedGrids : allGrids;
           if (!grids.length) return -1;
           const rows = new Set();
           let otherRows = false;
@@ -666,10 +686,10 @@ internal object OracleScripts {
           if (!state || state.flow !== flow) {
             if (typeof view.grid.clearSelection !== 'function') return 'cannot-clear-selection';
             view.grid.clearSelection();
-            state = window.__oraclePdfCellSelection = { flow, tapped: false };
+            state = window.__oraclePdfCellSelection = { flow, commanded: false, tapped: false };
           }
           const selected = view.getSelectedIds();
-          if (state.tapped && Array.isArray(selected) &&
+          if ((state.commanded || state.tapped) && Array.isArray(selected) &&
               selected.some(id => String(id) === String(item.id))) {
             const wrapper = grid.querySelector('[name="ObContainerView.generate_packing_list"]');
             const button = wrapper && wrapper.querySelector('[role="button"],button');
@@ -685,7 +705,21 @@ internal object OracleScripts {
             }
             return 'button-state-unknown';
           }
-          if (state.tapped && Date.now() - state.tapAt < 1500) {
+          // Primero se marca la fila con el comando probado en la consola.
+          if (!state.commanded) {
+            const target = Array.from(row.element.querySelectorAll('td,[role="gridcell"]'))
+              .find(cell => clean(cell.innerText || cell.textContent));
+            if (target) {
+              $PRESS_JS
+              target.scrollIntoView({ block: 'center', inline: 'nearest' });
+              press(target);
+              state.commanded = true;
+              state.tapAt = Date.now();
+              return 'waiting-for-cell-selection';
+            }
+          }
+          // Si el comando no marcó la fila, se toca la celda como respaldo.
+          if ((state.commanded || state.tapped) && Date.now() - state.tapAt < 1500) {
             return 'waiting-for-cell-selection';
           }
           const cells = Array.from(row.element.querySelectorAll('td,[role="gridcell"]'));
@@ -738,29 +772,6 @@ internal object OracleScripts {
           const actionInput = action && action.querySelector('input[type="button"]');
           if (actionInput) {
             if (action.classList.contains('dijitDisabled')) return 'button-disabled';
-            const shown = () => {
-              const rect = (action.querySelector('[role="button"]') || action)
-                .getBoundingClientRect();
-              const x = rect.left + rect.width / 2;
-              if (x < 0 || x >= innerWidth) return false;
-              for (let parent = action.parentElement; parent; parent = parent.parentElement) {
-                if (getComputedStyle(parent).overflowX === 'visible') continue;
-                const area = parent.getBoundingClientRect();
-                if (x < area.left || x > area.right) return false;
-              }
-              return true;
-            };
-            const arrow = Array.from(document.querySelectorAll('[id="moveRightBtn"]'))
-              .find(visible);
-            if (!shown() && arrow) {
-              const state = window.__wmsArrow && Date.now() - window.__wmsArrow.at < 3000
-                ? window.__wmsArrow : { presses: 0 };
-              if (state.presses < 20) {
-                arrow.click();
-                window.__wmsArrow = { presses: state.presses + 1, at: Date.now() };
-                return 'moving-toolbar';
-              }
-            }
             actionInput.click();
             return 'clicked';
           }
