@@ -107,10 +107,26 @@ internal object OracleScripts {
         })()
     """.trimIndent()
 
-    val CARTONES_PAGE_SCRIPT = """
-        (() => {
+    // Pestaña «Cartones» de Oracle. Se busca por su texto: el número del id cambia
+    // según el orden en que se abren las pestañas.
+    private const val CARTONES_TAB_JS = """
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
           const visible = element => !!(element && element.getClientRects().length);
+          const tabs = Array.from(document.querySelectorAll(
+            '[id^="tab_container_tablist_view_LGFTab_"][role="tab"]'
+          ));
+          const cartonesTab = tabs.find(tab => clean(tab.textContent) === 'cartones');
+          const isActive = tab => tab.getAttribute('aria-selected') === 'true' ||
+            !!tab.closest('.dijitTabChecked');
+    """
+
+    // true solo si la pestaña Cartones está activa y su tabla ya se ve.
+    val CARTONES_PAGE_SCRIPT = """
+        (() => {
+          $CARTONES_TAB_JS
+          if (tabs.length && !(cartonesTab && isActive(cartonesTab))) return false;
+          if (Array.from(document.querySelectorAll('[name="ObContainerView.grid"]'))
+            .some(visible)) return true;
           return Array.from(document.querySelectorAll('table,[role="grid"]'))
             .some(grid => {
               if (!visible(grid)) return false;
@@ -123,10 +139,55 @@ internal object OracleScripts {
         })()
     """.trimIndent()
 
+    // Si Cartones ya está abierta en otra pestaña, la pulsa sin pasar por el menú.
+    val ACTIVATE_CARTONES_TAB_SCRIPT = """
+        (() => {
+          $CARTONES_TAB_JS
+          if (!cartonesTab) return 'missing';
+          if (isActive(cartonesTab)) return 'active';
+          $PRESS_JS
+          press(cartonesTab);
+          return 'clicked';
+        })()
+    """.trimIndent()
+
+    // Panel de filtros de Cartones: se ubica por el nombre de su botón Buscar y
+    // nunca se usan controles que estén dentro de la vista de otra pestaña.
+    private const val CARTONES_PANEL_JS = """
+          const shown = element => !!(element && element.getClientRects().length);
+          const inCartones = element => {
+            const view = element.closest('[name$="View.tab"]');
+            return !view || view.getAttribute('name') === 'ObContainerView.tab';
+          };
+          const searchSelector = '[name="ObContainerView.search_pane.search"]';
+          const searchButton = Array.from(document.querySelectorAll(searchSelector)).find(shown);
+          const buttonsNamed = (root, label) =>
+            Array.from(root.querySelectorAll('.dijitButtonText'))
+              .filter(text => shown(text) && text.textContent.trim().toLowerCase() === label)
+              .map(text => text.closest('.dijitButton'))
+              .filter(Boolean);
+          let panel = null;
+          for (let parent = searchButton && searchButton.parentElement;
+               parent && parent !== document.body; parent = parent.parentElement) {
+            if (buttonsNamed(parent, 'borrar').length && Array.from(parent.querySelectorAll(
+              'input:not([type="hidden"]):not([type="button"]),textarea'
+            )).some(shown)) {
+              panel = parent;
+              break;
+            }
+          }
+          const visible = element => shown(element) && inCartones(element) &&
+            (!panel || panel.contains(element));
+          const activate = widget => (widget.querySelector('input[type="button"]') || widget).click();
+    """
+
     val FILTER_PANEL_READY_SCRIPT = """
         (() => {
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const visible = element => !!(element && element.getClientRects().length);
+          $CARTONES_PANEL_JS
+          if (searchButton) return true;
+          // El botón existe pero está oculto: el panel de Cartones está cerrado.
+          if (document.querySelector(searchSelector)) return false;
           const exactText = (element, expected) =>
             clean(element.innerText || element.textContent || element.value) === expected;
           const hasFieldLabel = Array.from(document.querySelectorAll(
@@ -144,7 +205,11 @@ internal object OracleScripts {
     val CLEAR_FILTERS_SCRIPT = """
         (() => {
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const visible = element => !!(element && element.getClientRects().length);
+          $CARTONES_PANEL_JS
+          if (panel) {
+            activate(buttonsNamed(panel, 'borrar')[0]);
+            return 'ok';
+          }
           const clickables =
             'button,input[type="button"],input[type="submit"],[role="button"],a,[onclick],' +
             '.x-btn,.x-button,[tabindex]';
@@ -240,7 +305,7 @@ internal object OracleScripts {
         (() => {
           const requested = __LPN_VALUE__;
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const visible = element => !!(element && element.getClientRects().length);
+          $CARTONES_PANEL_JS
           const fields = Array.from(document.querySelectorAll(
             'input:not([type="hidden"]),textarea'
           )).filter(element => {
@@ -327,7 +392,16 @@ internal object OracleScripts {
         (() => {
           let field = window.__oracleWmsLpnField;
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const visible = element => !!(element && element.getClientRects().length);
+          $CARTONES_PANEL_JS
+          if (searchButton) {
+            const widget = searchButton.closest('.dijitButton') || searchButton;
+            if (widget.classList.contains('dijitButtonDisabled') ||
+                widget.classList.contains('dijitDisabled')) {
+              return 'El botón «Buscar» está deshabilitado.';
+            }
+            activate(widget);
+            return 'ok';
+          }
           const labelsBuscar = Array.from(document.querySelectorAll('.dijitButtonText'))
             .filter(element => visible(element) && clean(element.textContent) === 'buscar');
           if (labelsBuscar.length === 1) {

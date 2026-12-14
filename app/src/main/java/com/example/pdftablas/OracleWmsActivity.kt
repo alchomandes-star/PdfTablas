@@ -4,6 +4,7 @@ import com.example.pdftablas.OracleScripts.DEBUG_DUMP_SCRIPT
 import com.example.pdftablas.OracleScripts.OPEN_MENU_SCRIPT
 import com.example.pdftablas.OracleScripts.CLICK_CARTONES_SCRIPT
 import com.example.pdftablas.OracleScripts.CARTONES_PAGE_SCRIPT
+import com.example.pdftablas.OracleScripts.ACTIVATE_CARTONES_TAB_SCRIPT
 import com.example.pdftablas.OracleScripts.FILTER_PANEL_READY_SCRIPT
 import com.example.pdftablas.OracleScripts.CLEAR_FILTERS_SCRIPT
 import com.example.pdftablas.OracleScripts.OPEN_FILTERS_SCRIPT
@@ -989,14 +990,26 @@ class OracleWmsView(
     // ---------------------------------------------------------------- Pasos
 
     private fun ensureCartonesPage(id: Int) {
-        status.text = "Comprobando la tabla Cartones..."
+        status.text = "Comprobando la pestaña Cartones..."
         webView.evaluateJavascript(CARTONES_PAGE_SCRIPT) { raw ->
             if (!isCurrent(id)) return@evaluateJavascript
             if (decodeJs(raw) == "true") {
-                Log.d(TAG, "La tabla Cartones ya está abierta; reutilizando la página.")
+                Log.d(TAG, "La pestaña Cartones ya está activa; reutilizando la página.")
                 openFilters(id)
             } else {
-                selectCartonesTab(id)
+                activateCartonesTab(id)
+            }
+        }
+    }
+
+    private fun activateCartonesTab(id: Int) {
+        webView.evaluateJavascript(ACTIVATE_CARTONES_TAB_SCRIPT) { raw ->
+            if (!isCurrent(id)) return@evaluateJavascript
+            when (decodeJs(raw)) {
+                "clicked", "active" -> handler.postDelayed({
+                    if (isCurrent(id)) waitForCartonesGrid(id)
+                }, CARTONES_LOAD_DELAY_MS)
+                else -> selectCartonesTab(id)
             }
         }
     }
