@@ -31,14 +31,11 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
 import android.view.Gravity
 import android.view.ContextThemeWrapper
-import android.view.InputDevice
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -205,19 +202,6 @@ class OracleWmsView(
     }
 
     // ---------------------------------------------------------------- Utilidades puras
-
-    /** Coordenadas de un toque que los scripts JS devuelven como "prefijo|x|y|ancho|alto". */
-    private data class TapTarget(val x: Float, val y: Float, val width: Float, val height: Float)
-
-    private fun parseTap(result: String?, prefix: String = "tap"): TapTarget? {
-        val parts = result?.split('|') ?: return null
-        if (parts.size != 5 || parts[0] != prefix) return null
-        val n = parts.drop(1).map { it.toFloatOrNull() ?: return null }
-        return TapTarget(n[0], n[1], n[2], n[3])
-    }
-
-    private fun tapWebView(target: TapTarget) =
-        tapWebViewAtCss(target.x, target.y, target.width, target.height)
 
     /** Quita espacios y comas finales. Devuelve null si queda vacío. */
     private fun normalizeLpn(value: String?): String? =
@@ -400,29 +384,6 @@ class OracleWmsView(
     private val wideViewportScript: String
         get() = """(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=$WIDE_VIEWPORT_WIDTH');})();"""
 
-    /** Fija la escala de la página para que Oracle no haga zoom al tocar una celda. */
-    private fun lockZoomScript(): String {
-        val viewWidth = webView.width / resources.displayMetrics.density
-        return """(function(){
-            var vw = $viewWidth;
-            if (!(vw > 0)) return 'sin-tamano';
-            var m = document.querySelector('meta[name=viewport]');
-            if (!m) {
-                m = document.createElement('meta');
-                m.name = 'viewport';
-                (document.head || document.documentElement).appendChild(m);
-            }
-            var c = m.getAttribute('content') || '';
-            var w = /width\s*=\s*(\d+)/i.exec(c);
-            var device = /width\s*=\s*device-width/i.test(c);
-            var width = device ? vw : (w ? parseInt(w[1], 10) : (document.documentElement.clientWidth || 980));
-            var s = (vw / width).toFixed(4);
-            m.setAttribute('content', 'width=' + (device ? 'device-width' : width) +
-                ', initial-scale=' + s + ', minimum-scale=' + s + ', maximum-scale=' + s + ', user-scalable=no');
-            return 'ok ' + s;
-        })();"""
-    }
-
     /** Solo se permite navegar por https hacia los dominios de Oracle. */
     private fun isAllowedNavigation(uri: Uri): Boolean {
         if (uri.scheme != "https") return false
@@ -442,8 +403,8 @@ class OracleWmsView(
             useWideViewPort = true
             javaScriptCanOpenWindowsAutomatically = true
             loadWithOverviewMode = true
-            setSupportZoom(false)
-            builtInZoomControls = false
+            setSupportZoom(true)
+            builtInZoomControls = true
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
@@ -487,7 +448,6 @@ class OracleWmsView(
                 view.evaluateJavascript(DOWNLOAD_WINDOW_BRIDGE_SCRIPT, null)
                 view.evaluateJavascript(ORACLE_IDLE_SCRIPT, null)
                 if (isWideScreen()) view.evaluateJavascript(wideViewportScript, null)
-                view.evaluateJavascript(lockZoomScript(), null)
                 oraclePageLoaded = true
                 oraclePageLoadFailed = false
                 val generation = pageGeneration
@@ -547,11 +507,6 @@ class OracleWmsView(
             }
         }
         webView.setDownloadListener(downloadListener)
-        webView.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
-            if (right - left != oldRight - oldLeft && oraclePageLoaded) {
-                webView.evaluateJavascript(lockZoomScript(), null)
-            }
-        }
     }
 
     // ---------------------------------------------------------------- Control del flujo
@@ -867,7 +822,7 @@ class OracleWmsView(
                 waitingForOracleLoad = false
                 if (loginPromptShown) hideOracle()
                 loginPromptShown = false
-                resetZoomBeforeSearch(id)
+                ensureCartonesPage(id)
             }
         }
     }
@@ -957,12 +912,7 @@ class OracleWmsView(
             onComplete(ZoomResult.READY)
             return
         }
-        webView.settings.setSupportZoom(true)
-        try {
-            webView.zoomBy(factor)
-        } finally {
-            webView.settings.setSupportZoom(false)
-        }
+        webView.zoomBy(factor)
         handler.postDelayed({
             if (generation != pageGeneration || !oraclePageLoaded) {
                 onComplete(ZoomResult.PAGE_CHANGED)
@@ -977,37 +927,6 @@ class OracleWmsView(
                 })
             }
         }, 500L)
-    }
-
-    private fun resetZoomBeforeSearch(id: Int, attempt: Int = 0) {
-        if (!isCurrent(id)) return
-        if (!oraclePageLoaded) {
-            waitingForOracleLoad = true
-            return
-        }
-        status.text = "Restableciendo el zoom de Oracle..."
-        applyOracleZoom { result ->
-            if (!isCurrent(id)) return@applyOracleZoom
-            when (result) {
-                ZoomResult.READY -> {
-                    Log.d(TAG, "Zoom restablecido antes de buscar el LPN.")
-                    ensureCartonesPage(id)
-                }
-                ZoomResult.PAGE_CHANGED -> {
-                    waitingForOracleLoad = true
-                    if (oraclePageLoaded) checkOracleSession(id)
-                }
-                ZoomResult.NOT_READY -> {
-                    // Tras unos 2 s se continua aunque no se conozca el zoom.
-                    if (attempt >= 8) {
-                        ensureCartonesPage(id)
-                    } else {
-                        handler.postDelayed({ resetZoomBeforeSearch(id, attempt + 1) }, 250L)
-                    }
-                }
-                ZoomResult.FAILED -> ensureCartonesPage(id)
-            }
-        }
     }
 
     // ---------------------------------------------------------------- Pasos
@@ -1173,11 +1092,6 @@ class OracleWmsView(
                 id, "export-menu", OPEN_CSV_EXPORT_MENU_SCRIPT,
                 maxAttempts = 30, intervalMs = 350L,
                 failMessage = "No encontré el botón «Exportar» de Cartones.",
-                onMiss = { attempt, result ->
-                    if (attempt == 1 || attempt % 6 == 0) {
-                        parseTap(result)?.let { tapWebView(it) }
-                    }
-                },
                 accept = { it == "open" },
             ) { clickExportCsv(id) }
         }
@@ -1185,20 +1099,10 @@ class OracleWmsView(
 
     private fun clickExportCsv(id: Int) {
         status.text = "Solicitando exportación a CSV..."
-        var tapped = false
         retryScript(
             id, "export-csv", CLICK_EXPORT_CSV_SCRIPT,
             maxAttempts = 60, intervalMs = 350L,
             failMessage = "No encontré «Exportar a CSV».",
-            onMiss = { _, result ->
-                // Un solo toque de respaldo, si el comando no abrió la confirmación.
-                if (!tapped) {
-                    parseTap(result)?.let {
-                        tapped = true
-                        tapWebView(it)
-                    }
-                }
-            },
             accept = { it == "done" },
         ) { whenOracleIdle(id) { acceptExportConfirmation(id) } }
     }
@@ -1206,20 +1110,12 @@ class OracleWmsView(
     private fun acceptExportConfirmation(id: Int) {
         status.text = "Esperando confirmación de Oracle..."
         var dialogSeen = false
-        var lastTapAttempt = -4
         retryScript(
             id, "export-confirm", ACCEPT_CSV_EXPORT_SCRIPT,
             maxAttempts = 120, intervalMs = 500L,
             failMessage = "No pude aceptar la confirmación de exportación.",
-            onMiss = { attempt, result ->
+            onMiss = { _, result ->
                 if (result == "clicked" || result == "waiting-close") dialogSeen = true
-                parseTap(result)?.let { tap ->
-                    dialogSeen = true
-                    if (attempt - lastTapAttempt >= 4) {
-                        tapWebView(tap)
-                        lastTapAttempt = attempt
-                    }
-                }
             },
             accept = { dialogSeen && it == "not-visible" },
         ) { waitForCsvDownload(id) }
@@ -1256,7 +1152,7 @@ class OracleWmsView(
     }
 
     private fun selectFirstResultValue(id: Int) {
-        status.text = "Seleccionando una celda de Cartones..."
+        status.text = "Marcando la fila del cartón..."
         val script = SELECT_FIRST_RESULT_VALUE_SCRIPT_TEMPLATE
             .replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
             .replace("__FLOW_ID__", id.toString())
@@ -1264,7 +1160,6 @@ class OracleWmsView(
             id, "first-result-select", script,
             maxAttempts = 42, intervalMs = 500L,
             failMessage = "No pude seleccionar una celda y activar «Lista Empaque».",
-            onMiss = { _, result -> parseTap(result)?.let { tapWebView(it) } },
             accept = { it == "selected-and-enabled" },
         ) { clickPackingListOnce(id) }
     }
@@ -1288,38 +1183,6 @@ class OracleWmsView(
                 handler.removeCallbacks(downloadStartTimeout)
                 handler.postDelayed(downloadStartTimeout, DOWNLOAD_START_TIMEOUT_MS)
             }
-        }
-    }
-
-    private fun tapWebViewAtCss(
-        xCss: Float,
-        yCss: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-    ) {
-        if (webView.width <= 0 || webView.height <= 0 ||
-            viewportWidth <= 0f || viewportHeight <= 0f
-        ) return
-        val x = xCss * webView.width / viewportWidth
-        val y = yCss * webView.height / viewportHeight
-        if (x !in 0f..webView.width.toFloat() || y !in 0f..webView.height.toFloat()) return
-
-        val downTime = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(
-            downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0,
-        ).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-        try {
-            webView.dispatchTouchEvent(down)
-            val up = MotionEvent.obtain(
-                downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0,
-            ).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-            try {
-                webView.dispatchTouchEvent(up)
-            } finally {
-                up.recycle()
-            }
-        } finally {
-            down.recycle()
         }
     }
 
