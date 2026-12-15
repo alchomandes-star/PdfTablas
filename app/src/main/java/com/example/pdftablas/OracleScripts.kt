@@ -270,21 +270,14 @@ internal object OracleScripts {
           if (!visible(button) || button.getAttribute('aria-disabled') === 'true') {
             return 'waiting-export';
           }
-          // Primero por comando; el toque queda como respaldo si el menú no aparece.
           const state = window.__wmsExport || (window.__wmsExport = {});
           const widget = window.dijit && dijit.getEnclosingWidget(wrapper);
-          if (!state.menuAt && widget && widget.openDropDown) {
-            state.menuAt = Date.now();
-            widget.focus();
-            widget.openDropDown();
-            return 'waiting-menu';
-          }
-          if (state.menuAt && Date.now() - state.menuAt < 1500) return 'waiting-menu';
-          const rect = button.getBoundingClientRect();
-          const x = rect.left + rect.width / 2;
-          const y = rect.top + rect.height / 2;
-          if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'waiting';
-          return 'tap|' + x + '|' + y + '|' + innerWidth + '|' + innerHeight;
+          if (!widget || !widget.openDropDown) return 'waiting-export';
+          if (state.menuAt && Date.now() - state.menuAt < 2000) return 'waiting-menu';
+          state.menuAt = Date.now();
+          widget.focus();
+          widget.openDropDown();
+          return 'waiting-menu';
         })()
     """.trimIndent()
 
@@ -307,13 +300,8 @@ internal object OracleScripts {
             input.click();
             return 'clicked';
           }
-          // Se espera antes del toque de respaldo para no pedir dos veces la exportación.
-          if (state.csvAt && Date.now() - state.csvAt < 5000) return 'waiting';
-          const rect = button.getBoundingClientRect();
-          const x = rect.left + rect.width / 2;
-          const y = rect.top + rect.height / 2;
-          if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'waiting';
-          return 'tap|' + x + '|' + y + '|' + innerWidth + '|' + innerHeight;
+          // Se pulsa una sola vez para no pedir dos veces la exportación.
+          return 'waiting';
         })()
     """.trimIndent()
 
@@ -330,17 +318,17 @@ internal object OracleScripts {
               button.getAttribute('aria-disabled') === 'true') return 'waiting-button';
           const state = window.__wmsExport || (window.__wmsExport = {});
           const input = wrapper.querySelector('input[type="button"]');
-          if (!state.okAt && input) {
+          if (!input) return 'waiting-button';
+          if (!state.okAt) {
             state.okAt = Date.now();
             input.click();
             return 'clicked';
           }
           if (state.okAt && Date.now() - state.okAt < 2000) return 'waiting-close';
-          const rect = button.getBoundingClientRect();
-          const x = rect.left + rect.width / 2;
-          const y = rect.top + rect.height / 2;
-          if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return 'waiting-button';
-          return 'tap|' + x + '|' + y + '|' + innerWidth + '|' + innerHeight;
+          // La ventana sigue abierta: se vuelve a pulsar Aceptar.
+          state.okAt = Date.now();
+          if (input) input.click();
+          return 'clicked';
         })()
     """.trimIndent()
 
@@ -402,10 +390,10 @@ internal object OracleScripts {
           if (!state || state.flow !== flow) {
             if (typeof view.grid.clearSelection !== 'function') return 'cannot-clear-selection';
             view.grid.clearSelection();
-            state = window.__oraclePdfCellSelection = { flow, commanded: false, tapped: false };
+            state = window.__oraclePdfCellSelection = { flow, commanded: false };
           }
           const selected = view.getSelectedIds();
-          if ((state.commanded || state.tapped) && Array.isArray(selected) &&
+          if (state.commanded && Array.isArray(selected) &&
               selected.some(id => String(id) === String(item.id))) {
             const wrapper = grid.querySelector('[name="ObContainerView.generate_packing_list"]');
             const button = wrapper && wrapper.querySelector('[role="button"],button');
@@ -421,39 +409,17 @@ internal object OracleScripts {
             }
             return 'button-state-unknown';
           }
-          // Primero se marca la fila con el comando probado en la consola.
-          if (!state.commanded) {
-            const target = Array.from(row.element.querySelectorAll('td,[role="gridcell"]'))
-              .find(cell => clean(cell.innerText || cell.textContent));
-            if (target) {
-              $PRESS_JS
-              target.scrollIntoView({ block: 'center', inline: 'nearest' });
-              press(target);
-              state.commanded = true;
-              state.tapAt = Date.now();
-              return 'waiting-for-cell-selection';
-            }
-          }
-          // Si el comando no marcó la fila, se toca la celda como respaldo.
-          if ((state.commanded || state.tapped) && Date.now() - state.tapAt < 1500) {
-            return 'waiting-for-cell-selection';
-          }
-          const cells = Array.from(row.element.querySelectorAll('td,[role="gridcell"]'));
-          for (const cell of cells) {
-            if (!clean(cell.innerText || cell.textContent)) continue;
-            const rect = cell.getBoundingClientRect();
-            const x = rect.left + rect.width / 2;
-            const y = rect.top + rect.height / 2;
-            if (rect.width <= 0 || rect.height <= 0 ||
-                x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
-            const hit = document.elementFromPoint(x, y);
-            if (!hit || (hit !== cell && !cell.contains(hit))) continue;
-            state.tapped = true;
-            state.tapAt = Date.now();
-            return 'tap|' + x + '|' + y + '|' + innerWidth + '|' + innerHeight;
-          }
-          row.element.scrollIntoView({ block: 'center', inline: 'nearest' });
-          return 'waiting-for-visible-cell';
+          // Se marca la fila con el comando probado en la consola; se repite si no quedó marcada.
+          if (state.tapAt && Date.now() - state.tapAt < 1500) return 'waiting-for-cell-selection';
+          const target = Array.from(row.element.querySelectorAll('td,[role="gridcell"]'))
+            .find(cell => clean(cell.innerText || cell.textContent));
+          if (!target) return 'waiting-for-visible-cell';
+          $PRESS_JS
+          target.scrollIntoView({ block: 'center', inline: 'nearest' });
+          press(target);
+          state.commanded = true;
+          state.tapAt = Date.now();
+          return 'waiting-for-cell-selection';
         })()
     """.trimIndent()
     val DOWNLOAD_WINDOW_BRIDGE_SCRIPT = """
