@@ -4,6 +4,7 @@ import com.example.pdftablas.OracleScripts.DEBUG_DUMP_SCRIPT
 import com.example.pdftablas.OracleScripts.OPEN_MENU_SCRIPT
 import com.example.pdftablas.OracleScripts.CLICK_CARTONES_SCRIPT
 import com.example.pdftablas.OracleScripts.CARTONES_PAGE_SCRIPT
+import com.example.pdftablas.OracleScripts.ORACLE_IDLE_SCRIPT
 import com.example.pdftablas.OracleScripts.ACTIVATE_CARTONES_TAB_SCRIPT
 import com.example.pdftablas.OracleScripts.FILTER_PANEL_READY_SCRIPT
 import com.example.pdftablas.OracleScripts.CLEAR_FILTERS_SCRIPT
@@ -126,7 +127,7 @@ class OracleWmsView(
 
     private val downloadStartTimeout = Runnable {
         if (running && awaitingDownloadStart && pendingDownloadId == null) {
-            endFlow("Oracle no inició la descarga después del clic único.")
+            endFlow(stepError("download", "Oracle no inició la descarga."))
             vibrate(success = false)
         }
     }
@@ -484,6 +485,7 @@ class OracleWmsView(
                 if (oraclePageLoadFailed) return
                 loadRetries = 0
                 view.evaluateJavascript(DOWNLOAD_WINDOW_BRIDGE_SCRIPT, null)
+                view.evaluateJavascript(ORACLE_IDLE_SCRIPT, null)
                 if (isWideScreen()) view.evaluateJavascript(wideViewportScript, null)
                 view.evaluateJavascript(lockZoomScript(), null)
                 oraclePageLoaded = true
@@ -690,10 +692,9 @@ class OracleWmsView(
             if (decodeJs(raw) == "true") {
                 sessionExpired()
             } else {
-                Log.w(TAG, "FALLO: $message")
+                Log.w(TAG, "FALLO: $message [$viewportDiagnostics]")
                 dumpUi()
-                // El mismo texto (con diagnóstico) se muestra en pantalla y se reporta.
-                endFlow("$message [$viewportDiagnostics]")
+                endFlow(message)
                 vibrate(success = false)
             }
         }
@@ -775,10 +776,9 @@ class OracleWmsView(
                     }
                     attempt++
                     if (attempt >= maxAttempts) {
-                        val detail = result?.takeIf {
-                            it.isNotBlank() && it.length < 120 && !it.startsWith("advance|")
-                        }
-                        fail(id, if (detail != null) "$failMessage ($detail)" else failMessage)
+                        // Solo se muestra la respuesta del script si es una frase legible.
+                        val detail = result?.takeIf { it.length < 120 && it.contains(' ') }
+                        fail(id, stepError(step, detail ?: failMessage))
                     } else {
                         if (attempt % SESSION_CHECK_EVERY == 0) checkSessionExpired(id)
                         onMiss?.invoke(attempt, result)
@@ -788,6 +788,28 @@ class OracleWmsView(
             }
         }
         runner.run()
+    }
+
+    private fun stepError(step: String, reason: String): String {
+        val name = when (step) {
+            "menu" -> "Abrir el menú ☰"
+            "cartones" -> "Elegir Cartones"
+            "grid" -> "Cargar la tabla Cartones"
+            "filters" -> "Abrir los filtros"
+            "clear" -> "Borrar los filtros"
+            "fill" -> "Escribir el LPN"
+            "search" -> "Buscar"
+            "rows" -> "Cargar los resultados"
+            "export-menu" -> "Abrir Exportar"
+            "export-csv" -> "Exportar a CSV"
+            "export-confirm" -> "Confirmar la exportación"
+            "csv-ready" -> "Preparar el CSV"
+            "first-result-select" -> "Marcar la fila del cartón"
+            "packing-list-click" -> "Lista Empaque"
+            "download" -> "Descargar el archivo"
+            else -> step
+        }
+        return "Falló en «$name»: $reason"
     }
 
     private fun startLpnSearch(format: DocumentType = DocumentType.CSV) {
@@ -1007,9 +1029,7 @@ class OracleWmsView(
         webView.evaluateJavascript(ACTIVATE_CARTONES_TAB_SCRIPT) { raw ->
             if (!isCurrent(id)) return@evaluateJavascript
             when (decodeJs(raw)) {
-                "clicked", "active" -> handler.postDelayed({
-                    if (isCurrent(id)) waitForCartonesGrid(id)
-                }, CARTONES_LOAD_DELAY_MS)
+                "clicked", "active" -> whenOracleIdle(id) { waitForCartonesGrid(id) }
                 else -> selectCartonesTab(id)
             }
         }
@@ -1023,21 +1043,26 @@ class OracleWmsView(
             failMessage = "No encontré el menú de Oracle.",
             accept = { it == "true" },
         ) {
-            handler.postDelayed({
-                if (!isCurrent(id)) return@postDelayed
-                status.text = "Seleccionando Cartones..."
-                retryScript(
-                    id, "cartones", CLICK_CARTONES_SCRIPT,
-                    maxAttempts = 120, intervalMs = 500L,
-                    failMessage = "No encontré la opción «Cartones» en el menú.",
-                    accept = { it == "true" },
-                ) {
-                    handler.postDelayed({
-                        if (isCurrent(id)) waitForCartonesGrid(id)
-                    }, CARTONES_LOAD_DELAY_MS)
-                }
-            }, MENU_OPEN_DELAY_MS)
+            status.text = "Seleccionando Cartones..."
+            retryScript(
+                id, "cartones", CLICK_CARTONES_SCRIPT,
+                maxAttempts = 120, intervalMs = 500L,
+                failMessage = "No encontré la opción «Cartones» en el menú.",
+                accept = { it == "true" },
+            ) { whenOracleIdle(id) { waitForCartonesGrid(id) } }
         }
+    }
+
+    /** Sigue con [next] cuando Oracle termina de cargar; como máximo espera unos 20 s. */
+    private fun whenOracleIdle(id: Int, attempt: Int = 0, next: () -> Unit) {
+        handler.postDelayed({
+            if (!isCurrent(id)) return@postDelayed
+            webView.evaluateJavascript(ORACLE_IDLE_SCRIPT) { raw ->
+                if (!isCurrent(id)) return@evaluateJavascript
+                if (decodeJs(raw) == "true" || attempt >= MAX_IDLE_CHECKS) next()
+                else whenOracleIdle(id, attempt + 1, next)
+            }
+        }, IDLE_CHECK_INTERVAL_MS)
     }
 
     private fun waitForCartonesGrid(id: Int) {
@@ -1089,11 +1114,7 @@ class OracleWmsView(
             maxAttempts = 9, intervalMs = 250L,
             failMessage = "No encontré el botón «Borrar» en los filtros.",
             accept = { it == "ok" },
-        ) {
-            handler.postDelayed({
-                if (isCurrent(id)) fillLpn(id)
-            }, FILTER_ACTION_DELAY_MS)
-        }
+        ) { whenOracleIdle(id) { fillLpn(id) } }
     }
 
     private fun fillLpn(id: Int) {
@@ -1116,9 +1137,7 @@ class OracleWmsView(
             accept = { it == "ok" },
         ) {
             status.text = "Esperando que cargue la tabla..."
-            handler.postDelayed({
-                if (isCurrent(id)) pollForRows(id)
-            }, SEARCH_RESULTS_SETTLE_DELAY_MS)
+            whenOracleIdle(id) { pollForRows(id) }
         }
     }
 
@@ -1147,7 +1166,7 @@ class OracleWmsView(
         webView.evaluateJavascript(PREPARE_CSV_EXPORT_SCRIPT) { raw ->
             if (!isCurrent(id)) return@evaluateJavascript
             if (decodeJs(raw) != "ok") {
-                fail(id, "No encontré la tabla Cartones para exportar.")
+                fail(id, stepError("export-menu", "No encontré la tabla Cartones para exportar."))
                 return@evaluateJavascript
             }
             retryScript(
@@ -1181,11 +1200,7 @@ class OracleWmsView(
                 }
             },
             accept = { it == "done" },
-        ) {
-            handler.postDelayed({
-                if (isCurrent(id)) acceptExportConfirmation(id)
-            }, 300L)
-        }
+        ) { whenOracleIdle(id) { acceptExportConfirmation(id) } }
     }
 
     private fun acceptExportConfirmation(id: Int) {
@@ -1234,7 +1249,7 @@ class OracleWmsView(
             val script = CLICK_CSV_DOWNLOAD_SCRIPT_TEMPLATE.replace(CSV_URL_PLACEHOLDER, jsQuote(url))
             webView.evaluateJavascript(script) { raw ->
                 if (isCurrent(id) && decodeJs(raw) != "clicked" && pendingDownloadId == null) {
-                    fail(id, "No pude pulsar el enlace del CSV solicitado.")
+                    fail(id, stepError("download", "No pude pulsar el enlace del CSV."))
                 }
             }
         }
@@ -1261,12 +1276,6 @@ class OracleWmsView(
             id, "packing-list-click", CLICK_PACKING_LIST_SCRIPT,
             maxAttempts = 29, intervalMs = 350L,
             failMessage = "No pude encontrar «Lista Empaque» en la barra.",
-            onMiss = { _, result ->
-                parseTap(result, prefix = "advance")?.let { tap ->
-                    status.text = "Desplazando la barra..."
-                    tapWebView(tap)
-                }
-            },
             accept = { it == "clicked" },
         ) {
             if (!isCurrent(id)) return@retryScript
@@ -1516,10 +1525,8 @@ class OracleWmsView(
         private const val WIDE_VIEWPORT_WIDTH = 1280
         private const val LPN_PLACEHOLDER = "__LPN_VALUE__"
         private const val CSV_URL_PLACEHOLDER = "__CSV_URL__"
-        private const val MENU_OPEN_DELAY_MS = 150L
-        private const val CARTONES_LOAD_DELAY_MS = 300L
-        private const val FILTER_ACTION_DELAY_MS = 100L
-        private const val SEARCH_RESULTS_SETTLE_DELAY_MS = 500L
+        private const val IDLE_CHECK_INTERVAL_MS = 150L
+        private const val MAX_IDLE_CHECKS = 130
         private const val DOWNLOAD_POLL_INTERVAL_MS = 500L
         private const val DOWNLOAD_START_TIMEOUT_MS = 90_000L
         private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L
