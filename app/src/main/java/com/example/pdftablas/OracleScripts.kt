@@ -67,7 +67,19 @@ internal object OracleScripts {
     // según el orden en que se abren las pestañas.
     private const val CARTONES_TAB_JS = """
           const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const visible = element => !!(element && element.getClientRects().length);
+          // Oracle oculta lo que no se ve con visibility:hidden en un contenedor,
+          // así que no basta con que el elemento tenga tamaño.
+          const hiddenByAncestor = element => {
+            for (let node = element; node; node = node.parentElement) {
+              const style = getComputedStyle(node);
+              if (style.display === 'none' || style.visibility === 'hidden') return true;
+            }
+            return false;
+          };
+          const visible = element => !!(element && element.getClientRects().length) &&
+            !hiddenByAncestor(element);
+          const homeScreen = document.getElementById('home_container');
+          const homeShown = visible(homeScreen);
           const tabs = Array.from(document.querySelectorAll(
             '[id^="tab_container_tablist_view_LGFTab_"][role="tab"]'
           ));
@@ -80,19 +92,42 @@ internal object OracleScripts {
     val CARTONES_PAGE_SCRIPT = """
         (() => {
           $CARTONES_TAB_JS
+          if (homeShown) return false;
           if (tabs.length && !(cartonesTab && isActive(cartonesTab))) return false;
           return Array.from(document.querySelectorAll('[name="ObContainerView.grid"]'))
             .some(visible);
         })()
     """.trimIndent()
 
-    // Si Cartones ya está abierta en otra pestaña, la pulsa sin pasar por el menú.
+    // Si Cartones ya está abierta, la muestra sin pasar por el menú. Desde la pantalla
+    // de inicio (iconos o perfil) cambia la página de app_container por API; si no se
+    // puede, pulsa su icono, porque pulsar la pestaña no cierra esa pantalla.
     val ACTIVATE_CARTONES_TAB_SCRIPT = """
         (() => {
           $CARTONES_TAB_JS
+          $PRESS_JS
+          if (homeShown) {
+            // Vía principal: la pantalla de inicio y las pestañas son dos páginas de
+            // app_container; se elige el contenedor de pestañas y luego Cartones.
+            try {
+              const framework = window.dijit;
+              const app = framework && framework.byId('app_container');
+              const page = cartonesTab && framework && framework.getEnclosingWidget(cartonesTab).page;
+              const tabContainer = page && page.getParent();
+              if (app && tabContainer) {
+                app.selectChild(tabContainer);
+                tabContainer.selectChild(page);
+                return 'clicked';
+              }
+            } catch (error) {}
+            const tile = Array.from(document.querySelectorAll('.lgfSpringBoardFavoriteItem'))
+              .find(element => visible(element) && clean(element.textContent) === 'cartones');
+            if (!tile) return 'missing';
+            press(tile);
+            return 'clicked';
+          }
           if (!cartonesTab) return 'missing';
           if (isActive(cartonesTab)) return 'active';
-          $PRESS_JS
           press(cartonesTab);
           return 'clicked';
         })()
