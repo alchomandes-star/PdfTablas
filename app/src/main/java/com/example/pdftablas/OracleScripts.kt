@@ -31,35 +31,27 @@ internal object OracleScripts {
         })()
     """.trimIndent()
 
-    val OPEN_MENU_SCRIPT = """
-        (() => {
-          const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const visible = element => !!(element && element.getClientRects().length);
-          const treeItem = Array.from(document.querySelectorAll('.dijitTreeLabel[role="treeitem"]'))
-            .some(element => visible(element) && clean(element.textContent) === 'cartones');
-          if (treeItem) return true;
-          const mainMenu = document.getElementById('lgf_main_menu');
-          if (!visible(mainMenu)) return false;
-          // Un segundo clic volvería a cerrar el menú: solo se repite tras 15 s.
-          if (Date.now() - (window.__wmsMenuPressedAt || 0) > 15000) {
-            window.__wmsMenuPressedAt = Date.now();
-            $PRESS_JS
-            press(mainMenu);
-          }
-          return false;
-        })()
-    """.trimIndent()
 
     val CLICK_CARTONES_SCRIPT = """
         (() => {
-          const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const visible = element => !!(element && element.getClientRects().length);
-          const treeItem = Array.from(document.querySelectorAll('.dijitTreeLabel[role="treeitem"]'))
-            .find(element => visible(element) && clean(element.textContent) === 'cartones');
-          if (!treeItem) return false;
-          $PRESS_JS
-          press(treeItem);
-          return true;
+          const clean = v => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (typeof dijit === 'undefined' || !dijit.registry || !dijit.byId) return 'sin-dijit';
+          const btn = dijit.byId('lgf_main_menu');
+          if (!btn) return 'sin-menu';
+
+          const nodo = dijit.registry.toArray().find(w =>
+            w.declaredClass === 'dijit._TreeNode' && clean(w.label) === 'cartones');
+
+          if (!nodo) {
+            if (!btn._opened) btn.openDropDown();
+            return 'esperando-nodo';
+          }
+
+          nodo.tree.onClick(nodo.item, nodo, {
+            preventDefault() {}, stopPropagation() {}, target: nodo.labelNode
+          });
+          try { btn.closeDropDown(); } catch (e) {}
+          return 'true';
         })()
     """.trimIndent()
 
@@ -98,41 +90,6 @@ internal object OracleScripts {
             .some(visible);
         })()
     """.trimIndent()
-
-    // Si Cartones ya está abierta, la muestra sin pasar por el menú. Desde la pantalla
-    // de inicio (iconos o perfil) cambia la página de app_container por API; si no se
-    // puede, pulsa su icono, porque pulsar la pestaña no cierra esa pantalla.
-    val ACTIVATE_CARTONES_TAB_SCRIPT = """
-        (() => {
-          $CARTONES_TAB_JS
-          $PRESS_JS
-          if (homeShown) {
-            // Vía principal: la pantalla de inicio y las pestañas son dos páginas de
-            // app_container; se elige el contenedor de pestañas y luego Cartones.
-            try {
-              const framework = window.dijit;
-              const app = framework && framework.byId('app_container');
-              const page = cartonesTab && framework && framework.getEnclosingWidget(cartonesTab).page;
-              const tabContainer = page && page.getParent();
-              if (app && tabContainer) {
-                app.selectChild(tabContainer);
-                tabContainer.selectChild(page);
-                return 'clicked';
-              }
-            } catch (error) {}
-            const tile = Array.from(document.querySelectorAll('.lgfSpringBoardFavoriteItem'))
-              .find(element => visible(element) && clean(element.textContent) === 'cartones');
-            if (!tile) return 'missing';
-            press(tile);
-            return 'clicked';
-          }
-          if (!cartonesTab) return 'missing';
-          if (isActive(cartonesTab)) return 'active';
-          press(cartonesTab);
-          return 'clicked';
-        })()
-    """.trimIndent()
-
     // Controles de los filtros de Cartones, por nombre y nunca dentro de otra pestaña.
     private const val CARTONES_NAMED_JS = """
           const inCartones = element => {

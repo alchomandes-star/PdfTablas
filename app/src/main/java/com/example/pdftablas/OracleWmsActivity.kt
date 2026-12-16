@@ -1,13 +1,11 @@
 package com.example.pdftablas
 
 import com.example.pdftablas.OracleScripts.DEBUG_DUMP_SCRIPT
-import com.example.pdftablas.OracleScripts.OPEN_MENU_SCRIPT
 import com.example.pdftablas.OracleScripts.CLICK_CARTONES_SCRIPT
 import com.example.pdftablas.OracleScripts.CARTONES_PAGE_SCRIPT
 import com.example.pdftablas.OracleScripts.CAPTURE_SEARCH_REQUEST_SCRIPT
 import com.example.pdftablas.OracleScripts.CONSOLE_FETCH_SCRIPT_TEMPLATE
 import com.example.pdftablas.OracleScripts.ORACLE_IDLE_SCRIPT
-import com.example.pdftablas.OracleScripts.ACTIVATE_CARTONES_TAB_SCRIPT
 import com.example.pdftablas.OracleScripts.FILTER_PANEL_READY_SCRIPT
 import com.example.pdftablas.OracleScripts.CLEAR_FILTERS_SCRIPT
 import com.example.pdftablas.OracleScripts.OPEN_FILTERS_SCRIPT
@@ -903,37 +901,19 @@ class OracleWmsView(
                 Log.d(TAG, "La pestaña Cartones ya está activa; reutilizando la página.")
                 openFilters(id)
             } else {
-                activateCartonesTab(id)
-            }
-        }
-    }
-
-    private fun activateCartonesTab(id: Int) {
-        webView.evaluateJavascript(ACTIVATE_CARTONES_TAB_SCRIPT) { raw ->
-            if (!isCurrent(id)) return@evaluateJavascript
-            when (decodeJs(raw)) {
-                "clicked", "active" -> whenOracleIdle(id) { waitForCartonesGrid(id) }
-                else -> selectCartonesTab(id)
+                selectCartonesTab(id)
             }
         }
     }
 
     private fun selectCartonesTab(id: Int) {
-        status.text = "Abriendo el menú..."
+        status.text = "Abriendo Cartones..."
         retryScript(
-            id, "menu", OPEN_MENU_SCRIPT,
-            maxAttempts = 120, intervalMs = 500L,
-            failMessage = "No encontré el menú de Oracle.",
+            id, "cartones", CLICK_CARTONES_SCRIPT,
+            maxAttempts = 300, intervalMs = 100L,
+            failMessage = "No pude abrir la pestaña «Cartones» en Oracle.",
             accept = { it == "true" },
-        ) {
-            status.text = "Seleccionando Cartones..."
-            retryScript(
-                id, "cartones", CLICK_CARTONES_SCRIPT,
-                maxAttempts = 120, intervalMs = 500L,
-                failMessage = "No encontré la opción «Cartones» en el menú.",
-                accept = { it == "true" },
-            ) { whenOracleIdle(id) { waitForCartonesGrid(id) } }
-        }
+        ) { whenOracleIdle(id) { waitForCartonesGrid(id) } }
     }
 
     /** Sigue con [next] cuando Oracle termina de cargar; como máximo espera unos 20 s. */
@@ -952,7 +932,7 @@ class OracleWmsView(
         status.text = "Esperando la tabla Cartones..."
         retryScript(
             id, "grid", CARTONES_PAGE_SCRIPT,
-            maxAttempts = 120, intervalMs = 500L,
+            maxAttempts = 400, intervalMs = 150L,
             failMessage = "Oracle no abrió la tabla Cartones.",
             accept = { it == "true" },
         ) { openFilters(id) }
@@ -1409,8 +1389,8 @@ class OracleWmsView(
         private const val WIDE_VIEWPORT_WIDTH = 1280
         private const val LPN_PLACEHOLDER = "__LPN_VALUE__"
         private const val CSV_URL_PLACEHOLDER = "__CSV_URL__"
-        private const val IDLE_CHECK_INTERVAL_MS = 150L
-        private const val MAX_IDLE_CHECKS = 130
+        private const val IDLE_CHECK_INTERVAL_MS = 100L
+        private const val MAX_IDLE_CHECKS = 200
         private const val DOWNLOAD_POLL_INTERVAL_MS = 500L
         private const val DOWNLOAD_START_TIMEOUT_MS = 90_000L
         private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L
