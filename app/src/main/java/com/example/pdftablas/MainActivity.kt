@@ -545,6 +545,7 @@ class MainActivity : Activity() {
                 val format = when (it.format) {
                     OracleWmsView.DocumentType.CSV -> "Excel"
                     OracleWmsView.DocumentType.PDF -> "PDF"
+                    OracleWmsView.DocumentType.CONSOLE -> "Consola"
                 }
                 val prefix = "$format: "
                 SpannableString(prefix + it.lpn).apply {
@@ -584,8 +585,10 @@ class MainActivity : Activity() {
                 val format = when (it.format) {
                     OracleWmsView.DocumentType.CSV -> "Excel"
                     OracleWmsView.DocumentType.PDF -> "PDF"
+                    OracleWmsView.DocumentType.CONSOLE -> "Consola"
                 }
-                "Descargando $format: ${it.lpn}"
+                if (it.format == OracleWmsView.DocumentType.CONSOLE) "Leyendo tabla: ${it.lpn}"
+                else "Descargando $format: ${it.lpn}"
             }
         }
         if (::oracleCancelButton.isInitialized) {
@@ -1614,6 +1617,7 @@ class MainActivity : Activity() {
         }
         addChoice(R.drawable.ic_pdf_lpn, "Buscar con PDF", OracleWmsView.DocumentType.PDF)
         addChoice(R.drawable.ic_excel_lpn, "Buscar con Excel", OracleWmsView.DocumentType.CSV)
+        addChoice(R.drawable.ic_consola_lpn, "Buscar con consola", OracleWmsView.DocumentType.CONSOLE)
         dialog.show()
     }
 

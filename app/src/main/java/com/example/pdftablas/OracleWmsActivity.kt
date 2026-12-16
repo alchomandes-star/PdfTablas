@@ -4,6 +4,8 @@ import com.example.pdftablas.OracleScripts.DEBUG_DUMP_SCRIPT
 import com.example.pdftablas.OracleScripts.OPEN_MENU_SCRIPT
 import com.example.pdftablas.OracleScripts.CLICK_CARTONES_SCRIPT
 import com.example.pdftablas.OracleScripts.CARTONES_PAGE_SCRIPT
+import com.example.pdftablas.OracleScripts.CAPTURE_SEARCH_REQUEST_SCRIPT
+import com.example.pdftablas.OracleScripts.CONSOLE_FETCH_SCRIPT_TEMPLATE
 import com.example.pdftablas.OracleScripts.ORACLE_IDLE_SCRIPT
 import com.example.pdftablas.OracleScripts.ACTIVATE_CARTONES_TAB_SCRIPT
 import com.example.pdftablas.OracleScripts.FILTER_PANEL_READY_SCRIPT
@@ -59,6 +61,8 @@ import android.widget.TextView
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import java.io.File
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -92,7 +96,7 @@ class OracleWmsView(
 
     private var flowId = 0
     private var running = false
-    enum class DocumentType { CSV, PDF }
+    enum class DocumentType { CSV, PDF, CONSOLE }
     data class RunningSearch(val lpn: String, val format: DocumentType)
     private var documentType = DocumentType.CSV
     private var currentLpn = ""
@@ -429,6 +433,7 @@ class OracleWmsView(
                 loadRetries = 0
                 view.evaluateJavascript(DOWNLOAD_WINDOW_BRIDGE_SCRIPT, null)
                 view.evaluateJavascript(ORACLE_IDLE_SCRIPT, null)
+                view.evaluateJavascript(CAPTURE_SEARCH_REQUEST_SCRIPT, null)
                 if (isWideScreen()) view.evaluateJavascript(wideViewportScript, null)
                 oraclePageLoaded = true
                 oraclePageLoadFailed = false
@@ -744,6 +749,7 @@ class OracleWmsView(
             "first-result-select" -> "Marcar la fila del cartón"
             "packing-list-click" -> "Lista Empaque"
             "download" -> "Descargar el archivo"
+            "console-fetch" -> "Leer la tabla (consola)"
             else -> step
         }
         return "Falló en «$name»: $reason"
@@ -1033,9 +1039,66 @@ class OracleWmsView(
             },
             accept = { (it?.toIntOrNull() ?: -1) > 0 },
         ) {
-            if (documentType == DocumentType.PDF) selectFirstResultValue(id)
-            else openExportMenu(id)
+            when (documentType) {
+                DocumentType.PDF -> selectFirstResultValue(id)
+                DocumentType.CONSOLE -> readConsoleTable(id)
+                DocumentType.CSV -> openExportMenu(id)
+            }
         }
+    }
+
+    /** Lee todas las filas del LPN repitiendo la petición de Oracle; no descarga nada. */
+    private fun readConsoleTable(id: Int) {
+        status.text = "Leyendo la tabla completa..."
+        val script = CONSOLE_FETCH_SCRIPT_TEMPLATE
+            .replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
+            .replace("__FLOW_ID__", id.toString())
+        var rowsJson: String? = null
+        retryScript(
+            id, "console-fetch", script,
+            maxAttempts = 120, intervalMs = 500L,
+            failMessage = "Oracle no devolvió la tabla.",
+            onMiss = { _, result ->
+                if (result?.startsWith("error:") == true) {
+                    fail(id, stepError("console-fetch", result.removePrefix("error:").trim()))
+                }
+            },
+            accept = { result ->
+                (result?.startsWith("[") == true).also { if (it) rowsJson = result }
+            },
+        ) { finishConsoleTable(id, rowsJson.orEmpty()) }
+    }
+
+    private fun finishConsoleTable(id: Int, rowsJson: String) {
+        if (!isCurrent(id)) return
+        val lpn = currentLpn
+        val uri = try {
+            val rows = JSONArray(rowsJson)
+            if (rows.length() == 0) {
+                fail(id, stepError("console-fetch", "Oracle no devolvió filas para ese LPN."))
+                return
+            }
+            val csv = StringBuilder("Nro LPN;Codigo;Codigo Alternativo;Descrip Artic;Un Empac;Und x Caja;Estilo\n")
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONArray(index)
+                csv.append((0 until row.length()).joinToString(";") { column ->
+                    "\"" + row.getString(column).replace("\"", "\"\"") + "\""
+                }).append('\n')
+            }
+            // Archivo temporal interno de la app; no es una descarga de Oracle.
+            val directory = File(host.cacheDir, "oracle-consola").apply { mkdirs() }
+            directory.listFiles()?.forEach { it.delete() }
+            val file = File(directory, "Consola_${lpn.replace(Regex("[^A-Za-z0-9_-]"), "")}.csv")
+            file.writeText(csv.toString(), Charsets.UTF_8)
+            Uri.fromFile(file)
+        } catch (error: Exception) {
+            Log.w(TAG, "No se pudo preparar la tabla de consola.", error)
+            fail(id, stepError("console-fetch", "No pude preparar la tabla leída."))
+            return
+        }
+        endFlow("Tabla leída; abriendo...")
+        vibrate(success = true)
+        openDocument(uri, lpn)
     }
 
     private fun openExportMenu(id: Int) {

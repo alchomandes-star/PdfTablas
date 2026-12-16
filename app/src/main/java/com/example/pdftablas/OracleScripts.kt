@@ -235,6 +235,120 @@ internal object OracleScripts {
         })()
     """.trimIndent()
 
+    // Guarda la última petición de búsqueda de Cartones que hace la propia página
+    // de Oracle (con sus encabezados), para repetirla pidiendo todas las filas.
+    val CAPTURE_SEARCH_REQUEST_SCRIPT = """
+        (() => {
+          if (window.__wmsCaptureHook) return 'ya-instalado';
+          window.__wmsCaptureHook = true;
+          const open = XMLHttpRequest.prototype.open;
+          const send = XMLHttpRequest.prototype.send;
+          const setHeader = XMLHttpRequest.prototype.setRequestHeader;
+          XMLHttpRequest.prototype.open = function(method, url) {
+            this.__wmsUrl = url;
+            this.__wmsHeaders = {};
+            return open.apply(this, arguments);
+          };
+          XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+            if (this.__wmsHeaders) this.__wmsHeaders[name] = value;
+            return setHeader.apply(this, arguments);
+          };
+          XMLHttpRequest.prototype.send = function(body) {
+            if (typeof body === 'string' && /service_gateway/.test(this.__wmsUrl || '') &&
+                /search_ob_containers/.test(body)) {
+              window.__wmsSearchReq = {
+                url: this.__wmsUrl,
+                body,
+                headers: Object.assign({}, this.__wmsHeaders),
+                at: Date.now()
+              };
+            }
+            return send.apply(this, arguments);
+          };
+          return 'instalado';
+        })()
+    """.trimIndent()
+
+    // Repite la búsqueda del LPN pidiendo todas las filas de una vez y devuelve
+    // las columnas que usa la app como texto JSON: [[lpn, codigo, alterno, descripcion,
+    // un empac, und x caja, estilo], ...]. Responde 'waiting...' mientras trabaja y
+    // 'error: ...' si algo falla.
+    val CONSOLE_FETCH_SCRIPT_TEMPLATE = """
+        (() => {
+          const requested = __LPN_VALUE__;
+          const flow = __FLOW_ID__;
+          const PER_PAGE = 5000;
+          const MAX_PAGES = 10;
+          const clean = value => String(value == null ? '' : value)
+            .trim().toLowerCase().replace(/,+\s*$/, '');
+          const norm = text => String(text || '').normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+          let state = window.__wmsConsole;
+          if (state && state.flow === flow) {
+            if (state.status === 'done') return JSON.stringify(state.rows);
+            if (state.status === 'error') return 'error: ' + state.error;
+            return 'waiting-response';
+          }
+          const request = window.__wmsSearchReq;
+          if (!request) return 'waiting-request';
+          let filter = null;
+          try {
+            filter = JSON.parse(new URLSearchParams(request.body).get('parm_map'))
+              .to_inventory_id__container_id__container_nbr;
+          } catch (e) { return 'waiting-request'; }
+          // La petición debe ser la del LPN pedido, no una búsqueda anterior.
+          if (clean(filter) !== clean(requested)) return 'waiting-request';
+          const grid = Array.from(document.querySelectorAll('.lgfGridView'))
+            .find(element =>
+              element.getAttribute('name') === 'ObContainerView.view.ObContainerView' &&
+              element.getClientRects().length
+            );
+          const view = grid && window.dijit && dijit.byId(grid.id);
+          if (!view || !view.grid || !view.grid.columns) return 'waiting-grid';
+          const wanted = ['Nro LPN', 'Codigo', 'Codigo Alternativo', 'Descrip Artic',
+            'Un Empac', 'Und x Caja', 'Estilo'];
+          const columns = Object.values(view.grid.columns);
+          const fields = [];
+          const missing = [];
+          for (const name of wanted) {
+            const column = columns.find(item => norm(item.label) === norm(name));
+            if (column) fields.push(column.field); else missing.push(name);
+          }
+          if (missing.length) return 'error: No encontré las columnas ' + missing.join(', ') + '.';
+          state = window.__wmsConsole = { flow, status: 'pending', rows: [] };
+          const value = item => {
+            if (item && typeof item === 'object' && '_value' in item) item = item._value;
+            return item == null ? '' : String(item).trim();
+          };
+          const fail = message => { state.status = 'error'; state.error = message; };
+          const fetchPage = page => {
+            const params = new URLSearchParams(request.body);
+            params.set('records_per_page', String(PER_PAGE));
+            params.set('requested_page_num', String(page));
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', request.url.replace(/preventCache=\d+/, 'preventCache=' + Date.now()));
+            Object.keys(request.headers).forEach(name => xhr.setRequestHeader(name, request.headers[name]));
+            xhr.timeout = 60000;
+            xhr.onerror = () => fail('Error de red al pedir la tabla.');
+            xhr.ontimeout = () => fail('Oracle tardó demasiado en responder.');
+            xhr.onload = () => {
+              let data;
+              try { data = JSON.parse(xhr.responseText); }
+              catch (e) { return fail('Oracle rechazó la petición (estado ' + xhr.status + ').'); }
+              if (!data || !Array.isArray(data.result_set)) {
+                return fail('La respuesta de Oracle no trae filas.');
+              }
+              data.result_set.forEach(row => state.rows.push(fields.map(field => value(row[field]))));
+              if (data.result_set.length >= PER_PAGE && page < MAX_PAGES) fetchPage(page + 1);
+              else state.status = 'done';
+            };
+            xhr.send(params.toString());
+          };
+          fetchPage(1);
+          return 'waiting-response';
+        })()
+    """.trimIndent()
+
     val PREPARE_CSV_EXPORT_SCRIPT = """
         (() => {
           const visible = e => !!(e && e.getClientRects().length &&
