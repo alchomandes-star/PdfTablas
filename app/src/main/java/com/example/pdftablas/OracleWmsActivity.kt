@@ -87,13 +87,9 @@ class OracleWmsView(
     private lateinit var chromeRoot: LinearLayout
     private lateinit var homeButton: Button
     private lateinit var lpnField: FrameLayout
-    private lateinit var viewModeButton: Button
     private val chromeIcons = mutableListOf<ImageButton>()
     private val handler = Handler(Looper.getMainLooper())
 
-    private val appPreferences = AppPreferences(host)
-    private var desktopView = appPreferences.oracleDesktopView
-    private var mobileUserAgent = ""
     private var flowId = 0
     private var running = false
     enum class DocumentType { CSV, PDF }
@@ -238,18 +234,6 @@ class OracleWmsView(
         }
         heading.addView(homeButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         heading.addView(View(host), LinearLayout.LayoutParams(0, dp(40), 1f))
-        viewModeButton = Button(host).apply {
-            textSize = 10f
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-            setOnClickListener { toggleViewMode() }
-        }
-        updateViewModeButton()
-        heading.addView(viewModeButton, LinearLayout.LayoutParams(dp(48), dp(40)))
         heading.addView(makeIconButton(android.R.drawable.ic_popup_sync, "Recargar página") {
             reloadOraclePage()
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -371,8 +355,6 @@ class OracleWmsView(
         chromeRoot.setBackgroundColor(host.themeBackgroundColor)
         homeButton.background = Button(themedContext).background
         homeButton.setTextColor(host.themed(Color.rgb(24, 38, 58), host.themeTextColor))
-        viewModeButton.background = Button(themedContext).background
-        viewModeButton.setTextColor(host.themeTextColor)
         lpnField.setBackgroundColor(host.themeSurfaceColor)
         lpnInput.setTextColor(defaultInput.textColors)
         lpnInput.setHintTextColor(defaultInput.hintTextColors)
@@ -396,8 +378,8 @@ class OracleWmsView(
     @Suppress("SetJavaScriptEnabled")
     private fun configureWebView() {
         webView.settings.apply {
-            mobileUserAgent = userAgentString
-            if (desktopView) userAgentString = DESKTOP_USER_AGENT
+            // Siempre la vista de PC: es con la que se probaron los comandos.
+            userAgentString = DESKTOP_USER_AGENT
             javaScriptEnabled = true
             domStorageEnabled = true
             useWideViewPort = true
@@ -829,30 +811,6 @@ class OracleWmsView(
 
     private fun returnToMain() {
         hideOracle()
-    }
-
-    private fun updateViewModeButton() {
-        viewModeButton.text = if (desktopView) "PC" else "Móvil"
-        viewModeButton.contentDescription =
-            if (desktopView) "Vista de PC activa. Cambiar a vista móvil"
-            else "Vista móvil activa. Cambiar a vista de PC"
-    }
-
-    private fun toggleViewMode() {
-        if (isBusy) {
-            reportStatus("Espera a que termine la búsqueda o descarga para cambiar la vista.")
-            return
-        }
-        desktopView = !desktopView
-        appPreferences.oracleDesktopView = desktopView
-        updateViewModeButton()
-        oraclePageLoaded = false
-        oraclePageLoadFailed = false
-        waitingForOracleLoad = false
-        status.text = if (desktopView) "Cambiando a vista de PC..." else "Cambiando a vista móvil..."
-        webView.stopLoading()
-        webView.settings.userAgentString = if (desktopView) DESKTOP_USER_AGENT else mobileUserAgent
-        webView.loadUrl(WMS_URL)
     }
 
     private fun openOracleHome() {
