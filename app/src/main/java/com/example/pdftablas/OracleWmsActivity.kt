@@ -955,7 +955,7 @@ class OracleWmsView(
         status.text = "Abriendo los filtros..."
         retryScript(
             id, "filters", OPEN_FILTERS_SCRIPT,
-            maxAttempts = 14, intervalMs = 300L,
+            maxAttempts = 42, intervalMs = 100L,
             failMessage = "No pude encontrar el control para abrir los filtros.",
             accept = { it == "true" },
         ) { waitForFilterPanel(id) }
@@ -964,7 +964,7 @@ class OracleWmsView(
     private fun waitForFilterPanel(id: Int) {
         retryScript(
             id, "filters", FILTER_PANEL_READY_SCRIPT,
-            maxAttempts = 11, intervalMs = 300L,
+            maxAttempts = 33, intervalMs = 100L,
             failMessage = "No pude abrir el panel de filtros con la lupa.",
             accept = { it == "true" },
         ) { clearFilters(id) }
@@ -974,7 +974,7 @@ class OracleWmsView(
         status.text = "Borrando los filtros..."
         retryScript(
             id, "clear", CLEAR_FILTERS_SCRIPT,
-            maxAttempts = 9, intervalMs = 250L,
+            maxAttempts = 22, intervalMs = 100L,
             failMessage = "No encontré el botón «Borrar» en los filtros.",
             accept = { it == "ok" },
         ) { whenOracleIdle(id) { fillLpn(id) } }
@@ -985,7 +985,7 @@ class OracleWmsView(
         val script = FILL_LPN_SCRIPT_TEMPLATE.replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
         retryScript(
             id, "fill", script,
-            maxAttempts = 35, intervalMs = 400L,
+            maxAttempts = 140, intervalMs = 100L,
             failMessage = "No encontré el filtro «Nro LPN».",
             accept = { it == "ok" },
         ) { clickSearch(id) }
@@ -995,7 +995,7 @@ class OracleWmsView(
         status.text = "Pulsando Buscar..."
         retryScript(
             id, "search", CLICK_SEARCH_SCRIPT,
-            maxAttempts = 11, intervalMs = 300L,
+            maxAttempts = 33, intervalMs = 100L,
             failMessage = "No encontré el botón «Buscar» junto al filtro Nro LPN.",
             accept = { it == "ok" },
         ) {
@@ -1009,11 +1009,11 @@ class OracleWmsView(
         val script = FIND_ROWS_SCRIPT_TEMPLATE.replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
         retryScript(
             id, "rows", script,
-            maxAttempts = 54, intervalMs = 600L,
+            maxAttempts = 162, intervalMs = 200L,
             failMessage = "No vi filas para ese LPN. Revisa los filtros obligatorios en Oracle.",
             onMiss = { attempt, _ ->
                 // Si Oracle ignoró el primer clic, se pulsa Buscar de nuevo.
-                if (attempt == 19 || attempt == 37) {
+                if (attempt == 57 || attempt == 111) {
                     webView.evaluateJavascript(CLICK_SEARCH_SCRIPT, null)
                 }
             },
@@ -1036,7 +1036,7 @@ class OracleWmsView(
         var rowsJson: String? = null
         retryScript(
             id, "console-fetch", script,
-            maxAttempts = 120, intervalMs = 500L,
+            maxAttempts = 400, intervalMs = 150L,
             failMessage = "Oracle no devolvió la tabla.",
             onMiss = { _, result ->
                 if (result?.startsWith("error:") == true) {
@@ -1091,7 +1091,7 @@ class OracleWmsView(
             }
             retryScript(
                 id, "export-menu", OPEN_CSV_EXPORT_MENU_SCRIPT,
-                maxAttempts = 30, intervalMs = 350L,
+                maxAttempts = 105, intervalMs = 100L,
                 failMessage = "No encontré el botón «Exportar» de Cartones.",
                 accept = { it == "open" },
             ) { clickExportCsv(id) }
@@ -1102,7 +1102,7 @@ class OracleWmsView(
         status.text = "Solicitando exportación a CSV..."
         retryScript(
             id, "export-csv", CLICK_EXPORT_CSV_SCRIPT,
-            maxAttempts = 60, intervalMs = 350L,
+            maxAttempts = 210, intervalMs = 100L,
             failMessage = "No encontré «Exportar a CSV».",
             accept = { it == "done" },
         ) { whenOracleIdle(id) { acceptExportConfirmation(id) } }
@@ -1113,7 +1113,7 @@ class OracleWmsView(
         var dialogSeen = false
         retryScript(
             id, "export-confirm", ACCEPT_CSV_EXPORT_SCRIPT,
-            maxAttempts = 120, intervalMs = 500L,
+            maxAttempts = 400, intervalMs = 150L,
             failMessage = "No pude aceptar la confirmación de exportación.",
             onMiss = { _, result ->
                 if (result == "clicked" || result == "waiting-close") dialogSeen = true
@@ -1127,7 +1127,7 @@ class OracleWmsView(
         var targetUrl: String? = null
         retryScript(
             id, "csv-ready", FIND_NEW_CSV_DOWNLOAD_SCRIPT,
-            maxAttempts = 180, intervalMs = 500L,
+            maxAttempts = 600, intervalMs = 150L,
             failMessage = "Oracle no mostró un CSV nuevo para descargar.",
             accept = { result ->
                 if (result != null && result.startsWith("https://")) {
@@ -1159,7 +1159,7 @@ class OracleWmsView(
             .replace("__FLOW_ID__", id.toString())
         retryScript(
             id, "first-result-select", script,
-            maxAttempts = 42, intervalMs = 500L,
+            maxAttempts = 140, intervalMs = 150L,
             failMessage = "No pude seleccionar una celda y activar «Lista Empaque».",
             accept = { it == "selected-and-enabled" },
         ) { clickPackingListOnce(id) }
@@ -1170,7 +1170,7 @@ class OracleWmsView(
         packingListActionPending = true
         retryScript(
             id, "packing-list-click", CLICK_PACKING_LIST_SCRIPT,
-            maxAttempts = 29, intervalMs = 350L,
+            maxAttempts = 100, intervalMs = 100L,
             failMessage = "No pude encontrar «Lista Empaque» en la barra.",
             accept = { it == "clicked" },
         ) {
@@ -1396,7 +1396,7 @@ class OracleWmsView(
         private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L
         private const val MAX_DOWNLOAD_ATTEMPTS = 360
         private const val MAX_LOAD_RETRIES = 5
-        private const val SESSION_CHECK_EVERY = 4
+        private const val SESSION_CHECK_EVERY = 10
         private const val LOGIN_VISIBLE_SCRIPT =
             "(function(){return Array.prototype.some.call(" +
                     "document.querySelectorAll('input[type=\"password\"]')," +

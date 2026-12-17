@@ -223,7 +223,7 @@ internal object OracleScripts {
           $NETWORK_MONITOR_JS
           const net = window.__wmsNet;
           const busy = Array.from(net.pending).some(request => Date.now() - request.at < 10000);
-          return !busy && Date.now() - net.changedAt >= 300;
+          return !busy && Date.now() - net.changedAt >= 200;
         })()
     """.trimIndent()
 
