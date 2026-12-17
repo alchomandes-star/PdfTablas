@@ -297,27 +297,19 @@ internal object OracleScripts {
         })()
     """.trimIndent()
 
-    // Genera la Lista Empaque pidiéndola directamente a los servicios de Oracle, sin usar la
-    // pantalla Cartones: busca el LPN (de lo reciente a lo antiguo), comprueba que no pida
-    // formulario de impresión y genera el PDF con todas las asignaciones del cartón.
-    // Responde 'waiting…' mientras trabaja, 'pdf:<url completa>' al terminar o 'error: …'.
-    val DIRECT_PACKING_LIST_SCRIPT_TEMPLATE = """
-        (() => {
-          const requested = __LPN_VALUE__;
-          const flow = __FLOW_ID__;
-          const existing = window.__wmsDirect;
-          if (existing && existing.flow === flow) return existing.status;
-
+    // Parte común de los scripts que piden servicios a Oracle directamente (sin usar la
+    // pantalla Cartones). Debe ir dentro de una función que ya definió `requested` (el LPN).
+    // Devuelve 'waiting-session' hasta que la página de Oracle esté lista; define `call`
+    // (petición a un servicio) y `findRows` (busca el LPN de lo reciente a lo antiguo).
+    private val ORACLE_SERVICE_JS = """
           const LGF = window.${'$'}LGF;
           const ctx = LGF && LGF.userLoginContext;
           const tokenField = document.querySelector('input[name="csrfmiddlewaretoken"]');
           if (!ctx || !ctx.currFacility || !ctx.currCompany || !tokenField || !tokenField.value) {
             return 'waiting-session';
           }
-          const job = window.__wmsDirect = { flow, status: 'waiting-search' };
-          const fail = message => { job.status = 'error: ' + message; };
-
           const LPN_FIELD = 'to_inventory_id__container_id__container_nbr';
+          const CONTAINER_FIELD = 'to_inventory_id__container_id';
           const RANGES = [7, 60, 730];
           const SMALL_PAGE = 200;
           const BIG_PAGE = 5000;
@@ -335,7 +327,7 @@ internal object OracleScripts {
           const currFac = JSON.stringify({ id: fac.id, code: fac.code, facility_type_id: fac.facility_type_id });
           const currComp = JSON.stringify({ id: comp.id, code: comp.code });
           const seen = window.__wmsSession || {};
-          let lang = seen.lang ||
+          const lang = seen.lang ||
             (typeof LGF.lang === 'string' && /^[a-z]{2}_[A-Z]{2}${'$'}/.test(LGF.lang) ? LGF.lang : 'es_CL');
           let group = seen.group || '1.SORTER_SOPORTE';
           Object.keys(ctx).forEach(key => {
@@ -376,15 +368,61 @@ internal object OracleScripts {
             xhr.send(params.toString());
           });
 
-          const FIELDS = [LPN_FIELD, 'to_inventory_id__container_id', 'to_inventory_id__item_id__code'];
-          const searchIn = (days, pageSize) => {
+          const searchIn = (days, pageSize, fields) => {
             const parm = {};
             parm[LPN_FIELD] = requested;
             parm.from_to_inventory_id__container_id__create_ts = dateAgo(days);
             parm.from_to_inventory_id__container_id__status_id = 60;
             parm.to_to_inventory_id__container_id__status_id = 91;
-            return call('search_ob_containers', parm, [], FIELDS, pageSize);
+            return call('search_ob_containers', parm, [], fields, pageSize);
           };
+
+          // Filas del LPN (todas las asignaciones del cartón). Lanza Error con un mensaje legible.
+          const findRows = async extraFields => {
+            const fields = [LPN_FIELD, CONTAINER_FIELD].concat(extraFields || []);
+            let rows = [];
+            for (let i = 0; i < RANGES.length && !rows.length; i++) {
+              let page = SMALL_PAGE;
+              let result = await searchIn(RANGES[i], page, fields);
+              if (!result || !result.success || !Array.isArray(result.result_set)) {
+                throw new Error('Oracle no pudo buscar el LPN.');
+              }
+              if (result.result_set.length >= page) {
+                page = BIG_PAGE;
+                result = await searchIn(RANGES[i], page, fields);
+                if (!result || !result.success || !Array.isArray(result.result_set)) {
+                  throw new Error('Oracle no pudo buscar el LPN.');
+                }
+                if (result.result_set.length >= page) throw new Error('El LPN tiene demasiadas filas.');
+              }
+              const match = result.result_set.filter(row => clean(row[LPN_FIELD]) === clean(requested));
+              if (match.length && match.length !== result.result_set.length) {
+                throw new Error('La búsqueda trajo filas de otro LPN.');
+              }
+              rows = match;
+            }
+            if (!rows.length) throw new Error('Oracle no encontró ese LPN.');
+            const containers = new Set(rows.map(row => String(row[CONTAINER_FIELD])));
+            if (containers.size !== 1 || containers.has('undefined')) {
+              throw new Error('El LPN devuelve varios cartones o datos incompletos.');
+            }
+            return rows;
+          };
+    """.trimIndent()
+
+    // Genera la Lista Empaque pidiéndola directamente a los servicios de Oracle, sin usar la
+    // pantalla Cartones: busca el LPN, comprueba que no pida formulario de impresión y genera
+    // el PDF con todas las asignaciones del cartón.
+    // Responde 'waiting…' mientras trabaja, 'pdf:<url completa>' al terminar o 'error: …'.
+    val DIRECT_PACKING_LIST_SCRIPT_TEMPLATE = """
+        (() => {
+          const requested = __LPN_VALUE__;
+          const flow = __FLOW_ID__;
+          const existing = window.__wmsDirect;
+          if (existing && existing.flow === flow) return existing.status;
+          $ORACLE_SERVICE_JS
+          const job = window.__wmsDirect = { flow, status: 'waiting-search' };
+          const fail = message => { job.status = 'error: ' + message; };
 
           (async () => {
             try {
@@ -392,33 +430,7 @@ internal object OracleScripts {
               const configPromise = call('is_container_prompt_print_enabled', {}, [], [], 25);
               configPromise.catch(() => {});
 
-              let rows = [];
-              for (let i = 0; i < RANGES.length && !rows.length; i++) {
-                let page = SMALL_PAGE;
-                let result = await searchIn(RANGES[i], page);
-                if (!result || !result.success || !Array.isArray(result.result_set)) {
-                  return fail('Oracle no pudo buscar el LPN.');
-                }
-                if (result.result_set.length >= page) {
-                  page = BIG_PAGE;
-                  result = await searchIn(RANGES[i], page);
-                  if (!result || !result.success || !Array.isArray(result.result_set)) {
-                    return fail('Oracle no pudo buscar el LPN.');
-                  }
-                  if (result.result_set.length >= page) return fail('El LPN tiene demasiadas filas.');
-                }
-                const match = result.result_set.filter(row => clean(row[LPN_FIELD]) === clean(requested));
-                if (match.length && match.length !== result.result_set.length) {
-                  return fail('La búsqueda trajo filas de otro LPN.');
-                }
-                rows = match;
-              }
-              if (!rows.length) return fail('Oracle no encontró ese LPN.');
-
-              const containers = new Set(rows.map(row => String(row.to_inventory_id__container_id)));
-              if (containers.size !== 1 || containers.has('undefined')) {
-                return fail('El LPN devuelve varios cartones o datos incompletos.');
-              }
+              const rows = await findRows([]);
               const ids = rows.map(row => Number(row.id));
               if (new Set(ids).size !== ids.length || ids.some(id => !Number.isFinite(id))) {
                 return fail('Las asignaciones del LPN no son válidas.');
@@ -436,6 +448,43 @@ internal object OracleScripts {
               const found = name && String(name).match(/[A-Za-z0-9_.-]+\.pdf/i);
               if (!found) return fail('Oracle no devolvió el nombre del PDF.');
               job.status = 'pdf:' + new URL(LGF.BASE_URL + 'get_pdf/' + found[0], window.location.href).href;
+            } catch (error) {
+              fail(error && error.message ? error.message : 'falló la consulta.');
+            }
+          })();
+          return job.status;
+        })()
+    """.trimIndent()
+
+    // Datos del LPN para mostrar en la app: Nro Pallet, Destino y Ubic Actual.
+    // Responde 'waiting…' mientras trabaja, 'info:{json}' al terminar o 'error: …'.
+    val LPN_INFO_SCRIPT_TEMPLATE = """
+        (() => {
+          const requested = __LPN_VALUE__;
+          const flow = __FLOW_ID__;
+          const existing = window.__wmsInfo;
+          if (existing && existing.flow === flow) return existing.status;
+          $ORACLE_SERVICE_JS
+          const job = window.__wmsInfo = { flow, status: 'waiting-search' };
+          const fail = message => { job.status = 'error: ' + message; };
+          const PALLET = 'to_inventory_id__container_id__pallet_id__pallet_nbr';
+          const DESTINATION = 'order_dtl_id__order_id__dest_facility_id__code';
+          const CURRENT_LOCATION = 'calc_to_location';
+          // Valores distintos y no vacíos de un campo, separados por coma.
+          const values = (rows, field) => Array.from(new Set(
+            rows.map(row => String(row[field] == null ? '' : row[field]).trim()).filter(Boolean)
+          )).join(', ');
+
+          (async () => {
+            try {
+              const rows = await findRows([PALLET, DESTINATION, CURRENT_LOCATION]);
+              job.status = 'info:' + JSON.stringify({
+                lpn: requested,
+                pallet: values(rows, PALLET),
+                destination: values(rows, DESTINATION),
+                currentLocation: values(rows, CURRENT_LOCATION),
+                rows: rows.length
+              });
             } catch (error) {
               fail(error && error.message ? error.message : 'falló la consulta.');
             }

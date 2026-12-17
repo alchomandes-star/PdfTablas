@@ -474,6 +474,7 @@ class MainActivity : Activity() {
             setImageDrawable(BarcodeIcon(themeIconColor, dp(28), dp(22)))
             clearColorFilter()
         }
+        addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
         }
@@ -2638,6 +2639,40 @@ class MainActivity : Activity() {
             .setView(card)
             .setPositiveButton("Cerrar", null)
             .show()
+    }
+
+    /** Muestra el Nro Pallet, el Destino y la Ubic Actual del LPN de la pestaña actual. */
+    private fun showLpnInfo() {
+        val lpn = current?.cartonNumber
+        if (lpn == null) {
+            sounds.play(AppSounds.Sound.ERROR)
+            Toast.makeText(this, "La pestaña actual no tiene un LPN.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val body = TextView(this).apply {
+            text = "Consultando $lpn en Oracle..."
+            textSize = 17f
+            setTextIsSelectable(true)
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Información del LPN")
+            .setView(body)
+            .setPositiveButton("Cerrar", null)
+            .show()
+        oracle().requestLpnInfo(lpn) { info, error ->
+            if (!dialog.isShowing) return@requestLpnInfo
+            if (info == null) {
+                sounds.play(AppSounds.Sound.ERROR)
+                body.text = error ?: "No pude consultar el LPN."
+                return@requestLpnInfo
+            }
+            fun value(text: String) = text.ifBlank { "—" }
+            body.text = "LPN: ${info.lpn}\n" +
+                    "Nro Pallet: ${value(info.pallet)}\n" +
+                    "Destino: ${value(info.destination)}\n" +
+                    "Ubic Actual: ${value(info.currentLocation)}"
+        }
     }
 
     private fun selectTable(index: Int) {
