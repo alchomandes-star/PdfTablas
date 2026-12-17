@@ -31,27 +31,35 @@ internal object OracleScripts {
         })()
     """.trimIndent()
 
+    val OPEN_MENU_SCRIPT = """
+        (() => {
+          const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const visible = element => !!(element && element.getClientRects().length);
+          const treeItem = Array.from(document.querySelectorAll('.dijitTreeLabel[role="treeitem"]'))
+            .some(element => visible(element) && clean(element.textContent) === 'cartones');
+          if (treeItem) return true;
+          const mainMenu = document.getElementById('lgf_main_menu');
+          if (!visible(mainMenu)) return false;
+          // Un segundo clic volvería a cerrar el menú: solo se repite tras 15 s.
+          if (Date.now() - (window.__wmsMenuPressedAt || 0) > 15000) {
+            window.__wmsMenuPressedAt = Date.now();
+            $PRESS_JS
+            press(mainMenu);
+          }
+          return false;
+        })()
+    """.trimIndent()
 
     val CLICK_CARTONES_SCRIPT = """
         (() => {
-          const clean = v => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          if (typeof dijit === 'undefined' || !dijit.registry || !dijit.byId) return 'sin-dijit';
-          const btn = dijit.byId('lgf_main_menu');
-          if (!btn) return 'sin-menu';
-
-          const nodo = dijit.registry.toArray().find(w =>
-            w.declaredClass === 'dijit._TreeNode' && clean(w.label) === 'cartones');
-
-          if (!nodo) {
-            if (!btn._opened) btn.openDropDown();
-            return 'esperando-nodo';
-          }
-
-          nodo.tree.onClick(nodo.item, nodo, {
-            preventDefault() {}, stopPropagation() {}, target: nodo.labelNode
-          });
-          try { btn.closeDropDown(); } catch (e) {}
-          return 'true';
+          const clean = value => (value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const visible = element => !!(element && element.getClientRects().length);
+          const treeItem = Array.from(document.querySelectorAll('.dijitTreeLabel[role="treeitem"]'))
+            .find(element => visible(element) && clean(element.textContent) === 'cartones');
+          if (!treeItem) return false;
+          $PRESS_JS
+          press(treeItem);
+          return true;
         })()
     """.trimIndent()
 
@@ -90,6 +98,41 @@ internal object OracleScripts {
             .some(visible);
         })()
     """.trimIndent()
+
+    // Si Cartones ya está abierta, la muestra sin pasar por el menú. Desde la pantalla
+    // de inicio (iconos o perfil) cambia la página de app_container por API; si no se
+    // puede, pulsa su icono, porque pulsar la pestaña no cierra esa pantalla.
+    val ACTIVATE_CARTONES_TAB_SCRIPT = """
+        (() => {
+          $CARTONES_TAB_JS
+          $PRESS_JS
+          if (homeShown) {
+            // Vía principal: la pantalla de inicio y las pestañas son dos páginas de
+            // app_container; se elige el contenedor de pestañas y luego Cartones.
+            try {
+              const framework = window.dijit;
+              const app = framework && framework.byId('app_container');
+              const page = cartonesTab && framework && framework.getEnclosingWidget(cartonesTab).page;
+              const tabContainer = page && page.getParent();
+              if (app && tabContainer) {
+                app.selectChild(tabContainer);
+                tabContainer.selectChild(page);
+                return 'clicked';
+              }
+            } catch (error) {}
+            const tile = Array.from(document.querySelectorAll('.lgfSpringBoardFavoriteItem'))
+              .find(element => visible(element) && clean(element.textContent) === 'cartones');
+            if (!tile) return 'missing';
+            press(tile);
+            return 'clicked';
+          }
+          if (!cartonesTab) return 'missing';
+          if (isActive(cartonesTab)) return 'active';
+          press(cartonesTab);
+          return 'clicked';
+        })()
+    """.trimIndent()
+
     // Controles de los filtros de Cartones, por nombre y nunca dentro de otra pestaña.
     private const val CARTONES_NAMED_JS = """
           const inCartones = element => {
@@ -223,121 +266,181 @@ internal object OracleScripts {
           $NETWORK_MONITOR_JS
           const net = window.__wmsNet;
           const busy = Array.from(net.pending).some(request => Date.now() - request.at < 10000);
-          return !busy && Date.now() - net.changedAt >= 200;
+          return !busy && Date.now() - net.changedAt >= 300;
         })()
     """.trimIndent()
 
-    // Guarda la última petición de búsqueda de Cartones que hace la propia página
-    // de Oracle (con sus encabezados), para repetirla pidiendo todas las filas.
-    val CAPTURE_SEARCH_REQUEST_SCRIPT = """
+    // Recuerda el idioma y el grupo que la propia página de Oracle manda en sus peticiones,
+    // para repetirlos al pedir servicios directamente.
+    val CAPTURE_SESSION_CONTEXT_SCRIPT = """
         (() => {
-          if (window.__wmsCaptureHook) return 'ya-instalado';
-          window.__wmsCaptureHook = true;
+          if (window.__wmsSessionHook) return 'ya-instalado';
+          window.__wmsSessionHook = true;
           const open = XMLHttpRequest.prototype.open;
           const send = XMLHttpRequest.prototype.send;
-          const setHeader = XMLHttpRequest.prototype.setRequestHeader;
           XMLHttpRequest.prototype.open = function(method, url) {
             this.__wmsUrl = url;
-            this.__wmsHeaders = {};
             return open.apply(this, arguments);
           };
-          XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
-            if (this.__wmsHeaders) this.__wmsHeaders[name] = value;
-            return setHeader.apply(this, arguments);
-          };
           XMLHttpRequest.prototype.send = function(body) {
-            if (typeof body === 'string' && /service_gateway/.test(this.__wmsUrl || '') &&
-                /search_ob_containers/.test(body)) {
-              window.__wmsSearchReq = {
-                url: this.__wmsUrl,
-                body,
-                headers: Object.assign({}, this.__wmsHeaders),
-                at: Date.now()
-              };
-            }
+            try {
+              if (typeof body === 'string' && /service_gateway/.test(this.__wmsUrl || '')) {
+                const params = new URLSearchParams(body);
+                const lang = params.get('curr_lang');
+                const group = params.get('curr_group');
+                if (lang && group) window.__wmsSession = { lang, group };
+              }
+            } catch (_) {}
             return send.apply(this, arguments);
           };
           return 'instalado';
         })()
     """.trimIndent()
 
-    // Repite la búsqueda del LPN pidiendo todas las filas de una vez y devuelve
-    // las columnas que usa la app como texto JSON: [[lpn, codigo, alterno, descripcion,
-    // un empac, und x caja, estilo], ...]. Responde 'waiting...' mientras trabaja y
-    // 'error: ...' si algo falla.
-    val CONSOLE_FETCH_SCRIPT_TEMPLATE = """
+    // Genera la Lista Empaque pidiéndola directamente a los servicios de Oracle, sin usar la
+    // pantalla Cartones: busca el LPN (de lo reciente a lo antiguo), comprueba que no pida
+    // formulario de impresión y genera el PDF con todas las asignaciones del cartón.
+    // Responde 'waiting…' mientras trabaja, 'pdf:<url completa>' al terminar o 'error: …'.
+    val DIRECT_PACKING_LIST_SCRIPT_TEMPLATE = """
         (() => {
           const requested = __LPN_VALUE__;
           const flow = __FLOW_ID__;
-          const PER_PAGE = 5000;
-          const MAX_PAGES = 10;
+          const existing = window.__wmsDirect;
+          if (existing && existing.flow === flow) return existing.status;
+
+          const LGF = window.${'$'}LGF;
+          const ctx = LGF && LGF.userLoginContext;
+          const tokenField = document.querySelector('input[name="csrfmiddlewaretoken"]');
+          if (!ctx || !ctx.currFacility || !ctx.currCompany || !tokenField || !tokenField.value) {
+            return 'waiting-session';
+          }
+          const job = window.__wmsDirect = { flow, status: 'waiting-search' };
+          const fail = message => { job.status = 'error: ' + message; };
+
+          const LPN_FIELD = 'to_inventory_id__container_id__container_nbr';
+          const RANGES = [7, 60, 730];
+          const SMALL_PAGE = 200;
+          const BIG_PAGE = 5000;
+          const TIMEOUT_MS = 40000;
           const clean = value => String(value == null ? '' : value)
-            .trim().toLowerCase().replace(/,+\s*$/, '');
-          const norm = text => String(text || '').normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-          let state = window.__wmsConsole;
-          if (state && state.flow === flow) {
-            if (state.status === 'done') return JSON.stringify(state.rows);
-            if (state.status === 'error') return 'error: ' + state.error;
-            return 'waiting-response';
-          }
-          const request = window.__wmsSearchReq;
-          if (!request) return 'waiting-request';
-          let filter = null;
-          try {
-            filter = JSON.parse(new URLSearchParams(request.body).get('parm_map'))
-              .to_inventory_id__container_id__container_nbr;
-          } catch (e) { return 'waiting-request'; }
-          // La petición debe ser la del LPN pedido, no una búsqueda anterior.
-          if (clean(filter) !== clean(requested)) return 'waiting-request';
-          const grid = Array.from(document.querySelectorAll('.lgfGridView'))
-            .find(element =>
-              element.getAttribute('name') === 'ObContainerView.view.ObContainerView' &&
-              element.getClientRects().length
-            );
-          const view = grid && window.dijit && dijit.byId(grid.id);
-          if (!view || !view.grid || !view.grid.columns) return 'waiting-grid';
-          const wanted = ['Nro LPN', 'Codigo', 'Codigo Alternativo', 'Descrip Artic',
-            'Un Empac', 'Und x Caja', 'Estilo'];
-          const columns = Object.values(view.grid.columns);
-          const fields = [];
-          const missing = [];
-          for (const name of wanted) {
-            const column = columns.find(item => norm(item.label) === norm(name));
-            if (column) fields.push(column.field); else missing.push(name);
-          }
-          if (missing.length) return 'error: No encontré las columnas ' + missing.join(', ') + '.';
-          state = window.__wmsConsole = { flow, status: 'pending', rows: [] };
-          const value = item => {
-            if (item && typeof item === 'object' && '_value' in item) item = item._value;
-            return item == null ? '' : String(item).trim();
+            .replace(/\s+/g, ' ').trim().toLowerCase().replace(/,+\s*$/, '');
+          const two = n => String(n).padStart(2, '0');
+          const dateAgo = days => {
+            const d = new Date(Date.now() - days * 24 * 3600 * 1000);
+            return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + 'T00:00:00';
           };
-          const fail = message => { state.status = 'error'; state.error = message; };
-          const fetchPage = page => {
-            const params = new URLSearchParams(request.body);
-            params.set('records_per_page', String(PER_PAGE));
-            params.set('requested_page_num', String(page));
+
+          const fac = ctx.currFacility;
+          const comp = ctx.currCompany;
+          const currFac = JSON.stringify({ id: fac.id, code: fac.code, facility_type_id: fac.facility_type_id });
+          const currComp = JSON.stringify({ id: comp.id, code: comp.code });
+          const seen = window.__wmsSession || {};
+          let lang = seen.lang ||
+            (typeof LGF.lang === 'string' && /^[a-z]{2}_[A-Z]{2}${'$'}/.test(LGF.lang) ? LGF.lang : 'es_CL');
+          let group = seen.group || '1.SORTER_SOPORTE';
+          Object.keys(ctx).forEach(key => {
+            if (!seen.group && /^curr.*group/i.test(key) && typeof ctx[key] === 'string') group = ctx[key];
+          });
+          const token = tokenField.value;
+
+          const call = (service, parmMap, args, fields, pageSize) => new Promise((resolve, reject) => {
+            const params = new URLSearchParams();
+            params.append('service_name', 'cw_service.' + service);
+            params.append('curr_fac', currFac);
+            params.append('curr_comp', currComp);
+            params.append('curr_lang', lang);
+            params.append('curr_group', group);
+            params.append('parm_map', JSON.stringify(parmMap || {}));
+            (fields || []).forEach(field => params.append('fields_to_include', field));
+            params.append('records_per_page', String(pageSize || SMALL_PAGE));
+            params.append('requested_page_num', '1');
+            params.append('service_args', JSON.stringify(args || []));
+            params.append('service_kwargs', '{}');
+            params.append('fieldstoIncludeLiteralsMap', '{}');
+            params.append('module_name', 'ObContainerView');
+            params.append('screen_name', 'Cartones');
+            params.append('expose_request', 'false');
             const xhr = new XMLHttpRequest();
-            xhr.open('POST', request.url.replace(/preventCache=\d+/, 'preventCache=' + Date.now()));
-            Object.keys(request.headers).forEach(name => xhr.setRequestHeader(name, request.headers[name]));
-            xhr.timeout = 60000;
-            xhr.onerror = () => fail('Error de red al pedir la tabla.');
-            xhr.ontimeout = () => fail('Oracle tardó demasiado en responder.');
+            xhr.open('POST', LGF.BASE_URL + 'service_gateway/?request.preventCache=' + Date.now(), true);
+            xhr.timeout = TIMEOUT_MS;
+            xhr.setRequestHeader('X-CSRFToken', token);
+            xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+            xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
             xhr.onload = () => {
-              let data;
-              try { data = JSON.parse(xhr.responseText); }
-              catch (e) { return fail('Oracle rechazó la petición (estado ' + xhr.status + ').'); }
-              if (!data || !Array.isArray(data.result_set)) {
-                return fail('La respuesta de Oracle no trae filas.');
-              }
-              data.result_set.forEach(row => state.rows.push(fields.map(field => value(row[field]))));
-              if (data.result_set.length >= PER_PAGE && page < MAX_PAGES) fetchPage(page + 1);
-              else state.status = 'done';
+              if (xhr.status !== 200) return reject(new Error('Oracle respondió HTTP ' + xhr.status + '.'));
+              try { resolve(JSON.parse(xhr.responseText)); }
+              catch (_) { reject(new Error('Oracle devolvió una respuesta no válida.')); }
             };
+            xhr.ontimeout = () => reject(new Error('Oracle no respondió a tiempo.'));
+            xhr.onerror = () => reject(new Error('Error de red con Oracle.'));
             xhr.send(params.toString());
+          });
+
+          const FIELDS = [LPN_FIELD, 'to_inventory_id__container_id', 'to_inventory_id__item_id__code'];
+          const searchIn = (days, pageSize) => {
+            const parm = {};
+            parm[LPN_FIELD] = requested;
+            parm.from_to_inventory_id__container_id__create_ts = dateAgo(days);
+            parm.from_to_inventory_id__container_id__status_id = 60;
+            parm.to_to_inventory_id__container_id__status_id = 91;
+            return call('search_ob_containers', parm, [], FIELDS, pageSize);
           };
-          fetchPage(1);
-          return 'waiting-response';
+
+          (async () => {
+            try {
+              // La comprobación de impresión se pide mientras se busca.
+              const configPromise = call('is_container_prompt_print_enabled', {}, [], [], 25);
+              configPromise.catch(() => {});
+
+              let rows = [];
+              for (let i = 0; i < RANGES.length && !rows.length; i++) {
+                let page = SMALL_PAGE;
+                let result = await searchIn(RANGES[i], page);
+                if (!result || !result.success || !Array.isArray(result.result_set)) {
+                  return fail('Oracle no pudo buscar el LPN.');
+                }
+                if (result.result_set.length >= page) {
+                  page = BIG_PAGE;
+                  result = await searchIn(RANGES[i], page);
+                  if (!result || !result.success || !Array.isArray(result.result_set)) {
+                    return fail('Oracle no pudo buscar el LPN.');
+                  }
+                  if (result.result_set.length >= page) return fail('El LPN tiene demasiadas filas.');
+                }
+                const match = result.result_set.filter(row => clean(row[LPN_FIELD]) === clean(requested));
+                if (match.length && match.length !== result.result_set.length) {
+                  return fail('La búsqueda trajo filas de otro LPN.');
+                }
+                rows = match;
+              }
+              if (!rows.length) return fail('Oracle no encontró ese LPN.');
+
+              const containers = new Set(rows.map(row => String(row.to_inventory_id__container_id)));
+              if (containers.size !== 1 || containers.has('undefined')) {
+                return fail('El LPN devuelve varios cartones o datos incompletos.');
+              }
+              const ids = rows.map(row => Number(row.id));
+              if (new Set(ids).size !== ids.length || ids.some(id => !Number.isFinite(id))) {
+                return fail('Las asignaciones del LPN no son válidas.');
+              }
+
+              job.status = 'waiting-generate';
+              const config = await configPromise;
+              if (!config || !config.success) return fail('No pude comprobar la impresión en Oracle.');
+              if (config.data) return fail('Oracle pide un formulario de impresión para este cartón.');
+
+              const response = await call('generate_packing_list', {}, [ids], [], 25);
+              if (!response || !response.success) return fail('Oracle no generó la Lista Empaque.');
+              let name = (response.result_set && response.result_set.length) ? response.result_set[0] : null;
+              if (!name) name = response.message;
+              const found = name && String(name).match(/[A-Za-z0-9_.-]+\.pdf/i);
+              if (!found) return fail('Oracle no devolvió el nombre del PDF.');
+              job.status = 'pdf:' + new URL(LGF.BASE_URL + 'get_pdf/' + found[0], window.location.href).href;
+            } catch (error) {
+              fail(error && error.message ? error.message : 'falló la consulta.');
+            }
+          })();
+          return job.status;
         })()
     """.trimIndent()
 

@@ -587,8 +587,7 @@ class MainActivity : Activity() {
                     OracleWmsView.DocumentType.PDF -> "PDF"
                     OracleWmsView.DocumentType.CONSOLE -> "Consola"
                 }
-                if (it.format == OracleWmsView.DocumentType.CONSOLE) "Leyendo tabla: ${it.lpn}"
-                else "Descargando $format: ${it.lpn}"
+                "Descargando $format: ${it.lpn}"
             }
         }
         if (::oracleCancelButton.isInitialized) {

@@ -1,11 +1,13 @@
 package com.example.pdftablas
 
 import com.example.pdftablas.OracleScripts.DEBUG_DUMP_SCRIPT
+import com.example.pdftablas.OracleScripts.OPEN_MENU_SCRIPT
 import com.example.pdftablas.OracleScripts.CLICK_CARTONES_SCRIPT
 import com.example.pdftablas.OracleScripts.CARTONES_PAGE_SCRIPT
-import com.example.pdftablas.OracleScripts.CAPTURE_SEARCH_REQUEST_SCRIPT
-import com.example.pdftablas.OracleScripts.CONSOLE_FETCH_SCRIPT_TEMPLATE
+import com.example.pdftablas.OracleScripts.CAPTURE_SESSION_CONTEXT_SCRIPT
+import com.example.pdftablas.OracleScripts.DIRECT_PACKING_LIST_SCRIPT_TEMPLATE
 import com.example.pdftablas.OracleScripts.ORACLE_IDLE_SCRIPT
+import com.example.pdftablas.OracleScripts.ACTIVATE_CARTONES_TAB_SCRIPT
 import com.example.pdftablas.OracleScripts.FILTER_PANEL_READY_SCRIPT
 import com.example.pdftablas.OracleScripts.CLEAR_FILTERS_SCRIPT
 import com.example.pdftablas.OracleScripts.OPEN_FILTERS_SCRIPT
@@ -59,8 +61,6 @@ import android.widget.TextView
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import java.io.File
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -431,7 +431,7 @@ class OracleWmsView(
                 loadRetries = 0
                 view.evaluateJavascript(DOWNLOAD_WINDOW_BRIDGE_SCRIPT, null)
                 view.evaluateJavascript(ORACLE_IDLE_SCRIPT, null)
-                view.evaluateJavascript(CAPTURE_SEARCH_REQUEST_SCRIPT, null)
+                view.evaluateJavascript(CAPTURE_SESSION_CONTEXT_SCRIPT, null)
                 if (isWideScreen()) view.evaluateJavascript(wideViewportScript, null)
                 oraclePageLoaded = true
                 oraclePageLoadFailed = false
@@ -747,7 +747,7 @@ class OracleWmsView(
             "first-result-select" -> "Marcar la fila del cartón"
             "packing-list-click" -> "Lista Empaque"
             "download" -> "Descargar el archivo"
-            "console-fetch" -> "Leer la tabla (consola)"
+            "direct-pdf" -> "Generar la Lista Empaque (consola)"
             else -> step
         }
         return "Falló en «$name»: $reason"
@@ -808,7 +808,8 @@ class OracleWmsView(
                 waitingForOracleLoad = false
                 if (loginPromptShown) hideOracle()
                 loginPromptShown = false
-                ensureCartonesPage(id)
+                if (documentType == DocumentType.CONSOLE) requestDirectPackingList(id)
+                else ensureCartonesPage(id)
             }
         }
     }
@@ -901,19 +902,37 @@ class OracleWmsView(
                 Log.d(TAG, "La pestaña Cartones ya está activa; reutilizando la página.")
                 openFilters(id)
             } else {
-                selectCartonesTab(id)
+                activateCartonesTab(id)
+            }
+        }
+    }
+
+    private fun activateCartonesTab(id: Int) {
+        webView.evaluateJavascript(ACTIVATE_CARTONES_TAB_SCRIPT) { raw ->
+            if (!isCurrent(id)) return@evaluateJavascript
+            when (decodeJs(raw)) {
+                "clicked", "active" -> whenOracleIdle(id) { waitForCartonesGrid(id) }
+                else -> selectCartonesTab(id)
             }
         }
     }
 
     private fun selectCartonesTab(id: Int) {
-        status.text = "Abriendo Cartones..."
+        status.text = "Abriendo el menú..."
         retryScript(
-            id, "cartones", CLICK_CARTONES_SCRIPT,
-            maxAttempts = 300, intervalMs = 100L,
-            failMessage = "No pude abrir la pestaña «Cartones» en Oracle.",
+            id, "menu", OPEN_MENU_SCRIPT,
+            maxAttempts = 120, intervalMs = 500L,
+            failMessage = "No encontré el menú de Oracle.",
             accept = { it == "true" },
-        ) { whenOracleIdle(id) { waitForCartonesGrid(id) } }
+        ) {
+            status.text = "Seleccionando Cartones..."
+            retryScript(
+                id, "cartones", CLICK_CARTONES_SCRIPT,
+                maxAttempts = 120, intervalMs = 500L,
+                failMessage = "No encontré la opción «Cartones» en el menú.",
+                accept = { it == "true" },
+            ) { whenOracleIdle(id) { waitForCartonesGrid(id) } }
+        }
     }
 
     /** Sigue con [next] cuando Oracle termina de cargar; como máximo espera unos 20 s. */
@@ -932,7 +951,7 @@ class OracleWmsView(
         status.text = "Esperando la tabla Cartones..."
         retryScript(
             id, "grid", CARTONES_PAGE_SCRIPT,
-            maxAttempts = 400, intervalMs = 150L,
+            maxAttempts = 120, intervalMs = 500L,
             failMessage = "Oracle no abrió la tabla Cartones.",
             accept = { it == "true" },
         ) { openFilters(id) }
@@ -955,7 +974,7 @@ class OracleWmsView(
         status.text = "Abriendo los filtros..."
         retryScript(
             id, "filters", OPEN_FILTERS_SCRIPT,
-            maxAttempts = 42, intervalMs = 100L,
+            maxAttempts = 14, intervalMs = 300L,
             failMessage = "No pude encontrar el control para abrir los filtros.",
             accept = { it == "true" },
         ) { waitForFilterPanel(id) }
@@ -964,7 +983,7 @@ class OracleWmsView(
     private fun waitForFilterPanel(id: Int) {
         retryScript(
             id, "filters", FILTER_PANEL_READY_SCRIPT,
-            maxAttempts = 33, intervalMs = 100L,
+            maxAttempts = 11, intervalMs = 300L,
             failMessage = "No pude abrir el panel de filtros con la lupa.",
             accept = { it == "true" },
         ) { clearFilters(id) }
@@ -974,7 +993,7 @@ class OracleWmsView(
         status.text = "Borrando los filtros..."
         retryScript(
             id, "clear", CLEAR_FILTERS_SCRIPT,
-            maxAttempts = 22, intervalMs = 100L,
+            maxAttempts = 9, intervalMs = 250L,
             failMessage = "No encontré el botón «Borrar» en los filtros.",
             accept = { it == "ok" },
         ) { whenOracleIdle(id) { fillLpn(id) } }
@@ -985,7 +1004,7 @@ class OracleWmsView(
         val script = FILL_LPN_SCRIPT_TEMPLATE.replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
         retryScript(
             id, "fill", script,
-            maxAttempts = 140, intervalMs = 100L,
+            maxAttempts = 35, intervalMs = 400L,
             failMessage = "No encontré el filtro «Nro LPN».",
             accept = { it == "ok" },
         ) { clickSearch(id) }
@@ -995,7 +1014,7 @@ class OracleWmsView(
         status.text = "Pulsando Buscar..."
         retryScript(
             id, "search", CLICK_SEARCH_SCRIPT,
-            maxAttempts = 33, intervalMs = 100L,
+            maxAttempts = 11, intervalMs = 300L,
             failMessage = "No encontré el botón «Buscar» junto al filtro Nro LPN.",
             accept = { it == "ok" },
         ) {
@@ -1009,11 +1028,11 @@ class OracleWmsView(
         val script = FIND_ROWS_SCRIPT_TEMPLATE.replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
         retryScript(
             id, "rows", script,
-            maxAttempts = 162, intervalMs = 200L,
+            maxAttempts = 54, intervalMs = 600L,
             failMessage = "No vi filas para ese LPN. Revisa los filtros obligatorios en Oracle.",
             onMiss = { attempt, _ ->
                 // Si Oracle ignoró el primer clic, se pulsa Buscar de nuevo.
-                if (attempt == 57 || attempt == 111) {
+                if (attempt == 19 || attempt == 37) {
                     webView.evaluateJavascript(CLICK_SEARCH_SCRIPT, null)
                 }
             },
@@ -1021,64 +1040,47 @@ class OracleWmsView(
         ) {
             when (documentType) {
                 DocumentType.PDF -> selectFirstResultValue(id)
-                DocumentType.CONSOLE -> readConsoleTable(id)
+                DocumentType.CONSOLE -> Unit // la consola no pasa por la tabla Cartones
                 DocumentType.CSV -> openExportMenu(id)
             }
         }
     }
 
-    /** Lee todas las filas del LPN repitiendo la petición de Oracle; no descarga nada. */
-    private fun readConsoleTable(id: Int) {
-        status.text = "Leyendo la tabla completa..."
-        val script = CONSOLE_FETCH_SCRIPT_TEMPLATE
+    /**
+     * Consola: genera la Lista Empaque pidiéndola directamente a los servicios de Oracle
+     * (sin abrir Cartones, sin filtros ni botones) y descarga el PDF resultante.
+     */
+    private fun requestDirectPackingList(id: Int) {
+        status.text = "Generando la Lista Empaque..."
+        val script = DIRECT_PACKING_LIST_SCRIPT_TEMPLATE
             .replace(LPN_PLACEHOLDER, jsQuote(currentLpn))
             .replace("__FLOW_ID__", id.toString())
-        var rowsJson: String? = null
+        var pdfUrl: String? = null
         retryScript(
-            id, "console-fetch", script,
-            maxAttempts = 400, intervalMs = 150L,
-            failMessage = "Oracle no devolvió la tabla.",
+            id, "direct-pdf", script,
+            maxAttempts = 160, intervalMs = 400L,
+            failMessage = "Oracle no generó la Lista Empaque.",
             onMiss = { _, result ->
                 if (result?.startsWith("error:") == true) {
-                    fail(id, stepError("console-fetch", result.removePrefix("error:").trim()))
+                    fail(id, stepError("direct-pdf", result.removePrefix("error:").trim()))
+                } else if (result == "waiting-generate") {
+                    status.text = "Generando el PDF en Oracle..."
                 }
             },
             accept = { result ->
-                (result?.startsWith("[") == true).also { if (it) rowsJson = result }
+                val url = result?.takeIf { it.startsWith("pdf:") }?.removePrefix("pdf:")
+                if (url != null) pdfUrl = url
+                url != null
             },
-        ) { finishConsoleTable(id, rowsJson.orEmpty()) }
+        ) { downloadDirectPdf(id, pdfUrl.orEmpty()) }
     }
 
-    private fun finishConsoleTable(id: Int, rowsJson: String) {
+    private fun downloadDirectPdf(id: Int, url: String) {
         if (!isCurrent(id)) return
-        val lpn = currentLpn
-        val uri = try {
-            val rows = JSONArray(rowsJson)
-            if (rows.length() == 0) {
-                fail(id, stepError("console-fetch", "Oracle no devolvió filas para ese LPN."))
-                return
-            }
-            val csv = StringBuilder("Nro LPN;Codigo;Codigo Alternativo;Descrip Artic;Un Empac;Und x Caja;Estilo\n")
-            for (index in 0 until rows.length()) {
-                val row = rows.getJSONArray(index)
-                csv.append((0 until row.length()).joinToString(";") { column ->
-                    "\"" + row.getString(column).replace("\"", "\"\"") + "\""
-                }).append('\n')
-            }
-            // Archivo temporal interno de la app; no es una descarga de Oracle.
-            val directory = File(host.cacheDir, "oracle-consola").apply { mkdirs() }
-            directory.listFiles()?.forEach { it.delete() }
-            val file = File(directory, "Consola_${lpn.replace(Regex("[^A-Za-z0-9_-]"), "")}.csv")
-            file.writeText(csv.toString(), Charsets.UTF_8)
-            Uri.fromFile(file)
-        } catch (error: Exception) {
-            Log.w(TAG, "No se pudo preparar la tabla de consola.", error)
-            fail(id, stepError("console-fetch", "No pude preparar la tabla leída."))
-            return
-        }
-        endFlow("Tabla leída; abriendo...")
-        vibrate(success = true)
-        openDocument(uri, lpn)
+        hideOracle()
+        packingListActionPending = true
+        status.text = "Descargando Lista Empaque..."
+        enqueueDocumentDownload(url, webView.settings.userAgentString, "", "application/pdf")
     }
 
     private fun openExportMenu(id: Int) {
@@ -1091,7 +1093,7 @@ class OracleWmsView(
             }
             retryScript(
                 id, "export-menu", OPEN_CSV_EXPORT_MENU_SCRIPT,
-                maxAttempts = 105, intervalMs = 100L,
+                maxAttempts = 30, intervalMs = 350L,
                 failMessage = "No encontré el botón «Exportar» de Cartones.",
                 accept = { it == "open" },
             ) { clickExportCsv(id) }
@@ -1102,7 +1104,7 @@ class OracleWmsView(
         status.text = "Solicitando exportación a CSV..."
         retryScript(
             id, "export-csv", CLICK_EXPORT_CSV_SCRIPT,
-            maxAttempts = 210, intervalMs = 100L,
+            maxAttempts = 60, intervalMs = 350L,
             failMessage = "No encontré «Exportar a CSV».",
             accept = { it == "done" },
         ) { whenOracleIdle(id) { acceptExportConfirmation(id) } }
@@ -1113,7 +1115,7 @@ class OracleWmsView(
         var dialogSeen = false
         retryScript(
             id, "export-confirm", ACCEPT_CSV_EXPORT_SCRIPT,
-            maxAttempts = 400, intervalMs = 150L,
+            maxAttempts = 120, intervalMs = 500L,
             failMessage = "No pude aceptar la confirmación de exportación.",
             onMiss = { _, result ->
                 if (result == "clicked" || result == "waiting-close") dialogSeen = true
@@ -1127,7 +1129,7 @@ class OracleWmsView(
         var targetUrl: String? = null
         retryScript(
             id, "csv-ready", FIND_NEW_CSV_DOWNLOAD_SCRIPT,
-            maxAttempts = 600, intervalMs = 150L,
+            maxAttempts = 180, intervalMs = 500L,
             failMessage = "Oracle no mostró un CSV nuevo para descargar.",
             accept = { result ->
                 if (result != null && result.startsWith("https://")) {
@@ -1159,7 +1161,7 @@ class OracleWmsView(
             .replace("__FLOW_ID__", id.toString())
         retryScript(
             id, "first-result-select", script,
-            maxAttempts = 140, intervalMs = 150L,
+            maxAttempts = 42, intervalMs = 500L,
             failMessage = "No pude seleccionar una celda y activar «Lista Empaque».",
             accept = { it == "selected-and-enabled" },
         ) { clickPackingListOnce(id) }
@@ -1170,7 +1172,7 @@ class OracleWmsView(
         packingListActionPending = true
         retryScript(
             id, "packing-list-click", CLICK_PACKING_LIST_SCRIPT,
-            maxAttempts = 100, intervalMs = 100L,
+            maxAttempts = 29, intervalMs = 350L,
             failMessage = "No pude encontrar «Lista Empaque» en la barra.",
             accept = { it == "clicked" },
         ) {
@@ -1236,7 +1238,8 @@ class OracleWmsView(
             return
         }
         if (!isCsv && (!looksLikePdf(url, contentDisposition, mimeType) ||
-                    (running && !(documentType == DocumentType.PDF && packingListActionPending)))
+                    (running && !((documentType == DocumentType.PDF || documentType == DocumentType.CONSOLE) &&
+                            packingListActionPending)))
         ) {
             endFlow("Oracle inició una descarga que no es el archivo esperado.")
             return
@@ -1389,14 +1392,14 @@ class OracleWmsView(
         private const val WIDE_VIEWPORT_WIDTH = 1280
         private const val LPN_PLACEHOLDER = "__LPN_VALUE__"
         private const val CSV_URL_PLACEHOLDER = "__CSV_URL__"
-        private const val IDLE_CHECK_INTERVAL_MS = 100L
-        private const val MAX_IDLE_CHECKS = 200
+        private const val IDLE_CHECK_INTERVAL_MS = 150L
+        private const val MAX_IDLE_CHECKS = 130
         private const val DOWNLOAD_POLL_INTERVAL_MS = 500L
         private const val DOWNLOAD_START_TIMEOUT_MS = 90_000L
         private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L
         private const val MAX_DOWNLOAD_ATTEMPTS = 360
         private const val MAX_LOAD_RETRIES = 5
-        private const val SESSION_CHECK_EVERY = 10
+        private const val SESSION_CHECK_EVERY = 4
         private const val LOGIN_VISIBLE_SCRIPT =
             "(function(){return Array.prototype.some.call(" +
                     "document.querySelectorAll('input[type=\"password\"]')," +
