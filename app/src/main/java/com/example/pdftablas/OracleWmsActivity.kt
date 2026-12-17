@@ -1081,6 +1081,8 @@ class OracleWmsView(
         val pallet: String,
         val destination: String,
         val currentLocation: String,
+        val drop: String,
+        val dropError: String,
     )
 
     private var infoRequestId = 0
@@ -1116,6 +1118,8 @@ class OracleWmsView(
                                         pallet = it.optString("pallet"),
                                         destination = it.optString("destination"),
                                         currentLocation = it.optString("currentLocation"),
+                                        drop = it.optString("drop"),
+                                        dropError = it.optString("dropError"),
                                     )
                                 }
                             } catch (error: JSONException) {

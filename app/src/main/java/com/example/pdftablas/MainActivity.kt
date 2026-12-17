@@ -2671,7 +2671,8 @@ class MainActivity : Activity() {
             body.text = "LPN: ${info.lpn}\n" +
                     "Nro Pallet: ${value(info.pallet)}\n" +
                     "Destino: ${value(info.destination)}\n" +
-                    "Ubic Actual: ${value(info.currentLocation)}"
+                    "Ubic Actual: ${value(info.currentLocation)}\n" +
+                    "Caída: " + if (info.dropError.isNotBlank()) "no disponible (${info.dropError})" else value(info.drop)
         }
     }
 

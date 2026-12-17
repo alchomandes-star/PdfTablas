@@ -335,7 +335,7 @@ internal object OracleScripts {
           });
           const token = tokenField.value;
 
-          const call = (service, parmMap, args, fields, pageSize) => new Promise((resolve, reject) => {
+          const call = (service, parmMap, args, fields, pageSize, moduleName, screenName) => new Promise((resolve, reject) => {
             const params = new URLSearchParams();
             params.append('service_name', 'cw_service.' + service);
             params.append('curr_fac', currFac);
@@ -349,8 +349,8 @@ internal object OracleScripts {
             params.append('service_args', JSON.stringify(args || []));
             params.append('service_kwargs', '{}');
             params.append('fieldstoIncludeLiteralsMap', '{}');
-            params.append('module_name', 'ObContainerView');
-            params.append('screen_name', 'Cartones');
+            params.append('module_name', moduleName || 'ObContainerView');
+            params.append('screen_name', screenName || 'Cartones');
             params.append('expose_request', 'false');
             const xhr = new XMLHttpRequest();
             xhr.open('POST', LGF.BASE_URL + 'service_gateway/?request.preventCache=' + Date.now(), true);
@@ -456,7 +456,8 @@ internal object OracleScripts {
         })()
     """.trimIndent()
 
-    // Datos del LPN para mostrar en la app: Nro Pallet, Destino y Ubic Actual.
+    // Datos del LPN para mostrar en la app: Nro Pallet, Destino, Ubic Actual y Caída (la
+    // ubicación actual del LPN en la pantalla MHE Cartones).
     // Responde 'waiting…' mientras trabaja, 'info:{json}' al terminar o 'error: …'.
     val LPN_INFO_SCRIPT_TEMPLATE = """
         (() => {
@@ -469,19 +470,54 @@ internal object OracleScripts {
           const fail = message => { job.status = 'error: ' + message; };
           const PALLET = 'to_inventory_id__container_id__pallet_id__pallet_nbr';
           const DESTINATION = 'order_dtl_id__order_id__dest_facility_id__code';
+          const DESTINATION_NAME = 'order_dtl_id__order_id__dest_facility_id__name';
           const CURRENT_LOCATION = 'calc_to_location';
           // Valores distintos y no vacíos de un campo, separados por coma.
           const values = (rows, field) => Array.from(new Set(
             rows.map(row => String(row[field] == null ? '' : row[field]).trim()).filter(Boolean)
           )).join(', ');
 
+          // «NOMBRE (código)»; si hay varios destinos distintos, se listan todos.
+          const destinations = rows => Array.from(new Set(rows.map(row => {
+            const code = String(row[DESTINATION] == null ? '' : row[DESTINATION]).trim();
+            const name = String(row[DESTINATION_NAME] == null ? '' : row[DESTINATION_NAME]).trim();
+            return name && code ? name + ' (' + code + ')' : (name || code);
+          }).filter(Boolean))).join(', ');
+
+          // Caída: current_location del registro más reciente del LPN en MHE Cartones.
+          const readDrop = async () => {
+            const parm = { ob_lpn_nbr: requested };
+            const response = await call(
+              'search_from_mhe_ob_lpn_hdrs', parm, [],
+              ['ob_lpn_nbr', 'current_location', 'packed_ts', 'id'], SMALL_PAGE,
+              'FromMheObLpnHdrView', 'MHE Cartones'
+            );
+            if (!response || !response.success || !Array.isArray(response.result_set)) {
+              throw new Error('MHE Cartones no respondió.');
+            }
+            const mine = response.result_set.filter(row => clean(row.ob_lpn_nbr) === clean(requested));
+            const stamp = row => {
+              const value = row.packed_ts && typeof row.packed_ts === 'object' ? row.packed_ts._value : row.packed_ts;
+              return String(value || '');
+            };
+            mine.sort((a, b) => stamp(b).localeCompare(stamp(a)) || Number(b.id) - Number(a.id));
+            return mine.length ? String(mine[0].current_location == null ? '' : mine[0].current_location).trim() : '';
+          };
+
           (async () => {
             try {
-              const rows = await findRows([PALLET, DESTINATION, CURRENT_LOCATION]);
+              const dropPromise = readDrop().then(
+                value => ({ value, error: '' }),
+                error => ({ value: '', error: error && error.message ? error.message : 'falló' })
+              );
+              const rows = await findRows([PALLET, DESTINATION, DESTINATION_NAME, CURRENT_LOCATION]);
+              const drop = await dropPromise;
               job.status = 'info:' + JSON.stringify({
+                drop: drop.value,
+                dropError: drop.error,
                 lpn: requested,
                 pallet: values(rows, PALLET),
-                destination: values(rows, DESTINATION),
+                destination: destinations(rows),
                 currentLocation: values(rows, CURRENT_LOCATION),
                 rows: rows.length
               });
