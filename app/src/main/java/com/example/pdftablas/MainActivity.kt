@@ -273,7 +273,7 @@ class MainActivity : Activity() {
     private var sortedRows: List<Int> = emptyList()
     private var rowsPendingRender: IntArray = intArrayOf()
     private var renderedRowsCount = 0
-    private var renderedStartIndex = 0
+    private var renderedStartIndex = -1
     private var topRowsSpacer: View? = null
     private var bottomRowsSpacer: View? = null
     private var renderColumnWidths = intArrayOf()
@@ -2843,7 +2843,7 @@ class MainActivity : Activity() {
             tableContainer.removeAllViews()
             rowsPendingRender = intArrayOf()
             renderedRowsCount = 0
-            renderedStartIndex = 0
+            renderedStartIndex = -1
             topRowsSpacer = null
             bottomRowsSpacer = null
             renderTableRef = null
@@ -2993,6 +2993,10 @@ class MainActivity : Activity() {
         val anchorIndex = preferredIndex ?: (
             (tableScroll.scrollY - contentTop).coerceAtLeast(0) / rowHeight
         )
+        if (preferredIndex == null && renderedStartIndex >= 0 &&
+            anchorIndex >= renderedStartIndex + 12 &&
+            anchorIndex < renderedStartIndex + renderedRowsCount - 12
+        ) return
         val visibleStart = (anchorIndex - 12).coerceAtLeast(0)
         val start = minOf(visibleStart, (count - ROWS_PER_RENDER_BATCH).coerceAtLeast(0))
         val end = minOf(count, start + ROWS_PER_RENDER_BATCH)
