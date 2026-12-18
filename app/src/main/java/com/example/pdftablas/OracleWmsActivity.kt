@@ -1090,11 +1090,25 @@ class OracleWmsView(
 
     private var infoRequestId = 0
 
+    private data class PendingLpnInfoRequest(
+        val lpn: String,
+        val onResult: (LpnInfo?, String?) -> Unit
+    )
+
+    private val pendingLpnInfoRequests = mutableListOf<PendingLpnInfoRequest>()
+    private var infoRequestRunning = false
+
     /**
      * Consulta a Oracle (sin abrir Cartones) el Nro Pallet, el Destino y la Ubic Actual del LPN.
      * Llama a [onResult] con los datos, o con un mensaje de error.
      */
-    fun requestLpnInfo(lpn: String, onResult: (LpnInfo?, String?) -> Unit) {
+    fun requestLpnInfo(
+        lpn: String,
+        onResult: (LpnInfo?, String?) -> Unit
+    ) {
+        requestLpnInfoNow(lpn, onResult)
+    }
+    private fun requestLpnInfoNow(lpn: String, onResult: (LpnInfo?, String?) -> Unit) {
         val requested = normalizeLpn(lpn)
         if (requested == null) {
             onResult(null, "No hay un LPN para consultar.")

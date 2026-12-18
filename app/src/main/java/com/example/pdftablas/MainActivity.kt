@@ -241,6 +241,33 @@ class MainActivity : Activity() {
     private val tables = mutableListOf<PdfTable>()
     private val lpnInfoCache = mutableMapOf<String, OracleWmsView.LpnInfo>()
     private var selectedIndex = -1
+    private fun preloadLpnInfo(lpns: List<String>) {
+        val pendientes = lpns
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .filter { it !in lpnInfoCache }
+
+        fun consultarSiguiente(index: Int) {
+            if (index >= pendientes.size) return
+
+            val lpn = pendientes[index]
+
+            oracle().requestLpnInfo(lpn) { info, error ->
+                if (info != null) {
+                    lpnInfoCache[lpn] = info
+
+                    if (!info.mainLoading && !info.dropLoading) {
+                        consultarSiguiente(index + 1)
+                    }
+                } else if (error != null) {
+                    consultarSiguiente(index + 1)
+                }
+            }
+        }
+
+        consultarSiguiente(0)
+    }
     private var query = ""
     private var onlyMatches = false
     private var onlyUnmarked = false
@@ -2091,6 +2118,7 @@ class MainActivity : Activity() {
                     resetSearch()
                     refreshTableColumnsState()
                     refresh(centerFocusedColumns = true, restoreVerticalPosition = true)
+                    preloadLpnInfo(parsed.mapNotNull { it.cartonNumber })
                 }
                 if (errors.isNotEmpty()) {
                     AlertDialog.Builder(this)
