@@ -2644,6 +2644,7 @@ class MainActivity : Activity() {
 
     /** Muestra el Nro Pallet, el Destino y la Ubic Actual del LPN de la pestaña actual. */
 
+
     private fun showLpnInfo() {
         val lpn = current?.cartonNumber
         if (lpn == null) {
@@ -2653,7 +2654,6 @@ class MainActivity : Activity() {
         }
 
         val body = TextView(this).apply {
-            text = "Consultando $lpn en Oracle..."
             textSize = 17f
             setTextIsSelectable(true)
             setPadding(dp(24), dp(16), dp(24), dp(8))
@@ -2663,40 +2663,24 @@ class MainActivity : Activity() {
             .setTitle("Información del LPN")
             .setView(body)
             .setPositiveButton("Cerrar", null)
+            .setNeutralButton("↻ Actualizar", null)
             .show()
 
-        oracle().requestLpnInfo(lpn) { info, error ->
-            if (!dialog.isShowing) return@requestLpnInfo
-
-            if (info == null) {
-                sounds.play(AppSounds.Sound.ERROR)
-                body.text = error ?: "No pude consultar el LPN."
-                return@requestLpnInfo
-            }
-
+        fun renderInfo(info: LpnInfo) {
             fun field(value: String, loading: Boolean): String {
                 return if (loading) "Cargando..." else value.ifBlank { "—" }
             }
 
             val mainError = info.mainError
 
-            val pallet = if (mainError.isNotBlank()) {
-                "no disponible"
-            } else {
-                field(info.pallet, info.mainLoading)
-            }
+            val pallet = if (mainError.isNotBlank()) "no disponible"
+            else field(info.pallet, info.mainLoading)
 
-            val destination = if (mainError.isNotBlank()) {
-                "no disponible"
-            } else {
-                field(info.destination, info.mainLoading)
-            }
+            val destination = if (mainError.isNotBlank()) "no disponible"
+            else field(info.destination, info.mainLoading)
 
-            val currentLocation = if (mainError.isNotBlank()) {
-                "no disponible"
-            } else {
-                field(info.currentLocation, info.mainLoading)
-            }
+            val currentLocation = if (mainError.isNotBlank()) "no disponible"
+            else field(info.currentLocation, info.mainLoading)
 
             val drop = when {
                 info.dropLoading -> "Cargando..."
@@ -2712,7 +2696,41 @@ class MainActivity : Activity() {
                 "Caída: $drop"
             ).joinToString("\n")
         }
+
+        fun consultar(forzar: Boolean = false) {
+            if (!forzar) {
+                lpnInfoCache[lpn]?.let {
+                    renderInfo(it)
+                    return
+                }
+            }
+
+            body.text = "Consultando $lpn en Oracle..."
+
+            oracle().requestLpnInfo(lpn) { info, error ->
+                if (info == null) {
+                    if (dialog.isShowing) {
+                        sounds.play(AppSounds.Sound.ERROR)
+                        body.text = error ?: "No pude consultar el LPN."
+                    }
+                    return@requestLpnInfo
+                }
+
+                if (!info.mainLoading && !info.dropLoading) {
+                    lpnInfoCache[lpn] = info
+                }
+
+                if (dialog.isShowing) renderInfo(info)
+            }
+        }
+
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            consultar(forzar = true)
+        }
+
+        consultar()
     }
+
 
 
     private fun selectTable(index: Int) {
@@ -2743,6 +2761,11 @@ class MainActivity : Activity() {
         if (index !in tables.indices) return
         val closingSelected = index == selectedIndex
         if (closingSelected) saveCurrentScrollPosition()
+
+        tables[index].cartonNumber?.let {
+            lpnInfoCache.remove(it)
+        }
+
         tables.removeAt(index)
         selectedIndex = when {
             tables.isEmpty() -> -1
