@@ -526,15 +526,95 @@ class MainActivity : Activity() {
 
     private fun showThemeDialog() {
         val options = AppTheme.values()
-        AlertDialog.Builder(this)
-            .setTitle("Temas")
-            .setSingleChoiceItems(options.map { it.label }.toTypedArray(), appTheme.ordinal) { dialog, index ->
-                dialog.dismiss()
-                changeTheme(options[index])
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setBackgroundColor(themeBackgroundColor)
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }
+
+        fun colorFor(theme: AppTheme, light: Int, dark: Int): Int {
+            val base = if (theme.isDark) dark else light
+            return theme.overrides[dark] ?: theme.overrides[light] ?: base
+        }
+
+        options.forEach { option ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(if (option == appTheme) themeSurfaceColor else Color.TRANSPARENT)
+                    if (option == appTheme) setStroke(dp(1), themeBorderColor)
+                }
+                isClickable = true
+                isFocusable = true
             }
-            .setNegativeButton("Cancelar", null)
-            .show()
+            val swatches = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val previewColors = listOf(
+                colorFor(option, Color.rgb(245, 247, 250), Color.rgb(20, 25, 33)),
+                colorFor(option, Color.WHITE, Color.rgb(36, 44, 55)),
+                colorFor(option, Color.rgb(40, 85, 130), Color.rgb(116, 172, 226)),
+                option.headerBackground,
+                colorFor(option, Color.rgb(190, 65, 65), Color.rgb(255, 130, 130)),
+            )
+            previewColors.forEach { color ->
+                swatches.addView(View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(color)
+                        setStroke(dp(1), if (option.isDark) Color.argb(90, 255, 255, 255) else Color.argb(55, 0, 0, 0))
+                    }
+                }, LinearLayout.LayoutParams(dp(17), dp(17)).apply {
+                    marginEnd = dp(4)
+                })
+            }
+            row.addView(swatches, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            row.addView(TextView(this).apply {
+                text = option.label
+                textSize = 15f
+                setTextColor(if (option == appTheme) themeTextColor else themeMutedColor)
+                typeface = if (option == appTheme) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setPadding(dp(10), 0, 0, 0)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (option == appTheme) {
+                row.addView(TextView(this).apply {
+                    text = "✓"
+                    textSize = 18f
+                    setTextColor(themeTextColor)
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+            }
+            row.setOnClickListener {
+                changeTheme(option)
+                // El diálogo se cierra antes de reconstruir la interfaz.
+                (it.parent as? View)?.let { _ -> }
+                themeDialog?.dismiss()
+            }
+            content.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(5) })
+        }
+
+        themeDialog = AlertDialog.Builder(this)
+            .setTitle("Elige un tema")
+            .setView(scroll)
+            .setNegativeButton("Cerrar", null)
+            .create()
+        themeDialog?.setOnDismissListener { themeDialog = null }
+        themeDialog?.show()
     }
+
+    private var themeDialog: AlertDialog? = null
 
     private fun changeTheme(selected: AppTheme) {
         if (selected == appTheme) return
