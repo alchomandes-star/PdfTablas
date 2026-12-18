@@ -2770,7 +2770,7 @@ class MainActivity : Activity() {
                     text = "Copiar"
                     textSize = 13f
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setTextColor(themeAccentColor)
+                    setTextColor(themeIconColor)
                     gravity = android.view.Gravity.CENTER
                     setPadding(dp(10), dp(8), dp(10), dp(8))
                     isClickable = true
