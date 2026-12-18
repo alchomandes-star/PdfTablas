@@ -2705,50 +2705,94 @@ class MainActivity : Activity() {
             Toast.makeText(this, "La pestaña actual no tiene un LPN.", Toast.LENGTH_SHORT).show()
             return
         }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(12))
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }
 
-        val body = TextView(this).apply {
-            textSize = 17f
-            setTextIsSelectable(true)
-            setPadding(dp(24), dp(16), dp(24), dp(8))
+        fun renderInfo(info: OracleWmsView.LpnInfo) {
+            fun field(value: String, loading: Boolean): String =
+                if (loading) "Cargando..." else value.ifBlank { "—" }
+
+            val mainError = info.mainError
+            val pallet = if (mainError.isNotBlank()) "No disponible" else field(info.pallet, info.mainLoading)
+            val destination = if (mainError.isNotBlank()) "No disponible" else field(info.destination, info.mainLoading)
+            val currentLocation = if (mainError.isNotBlank()) "No disponible" else field(info.currentLocation, info.mainLoading)
+            val drop = when {
+                info.dropLoading -> "Cargando..."
+                info.dropError.isNotBlank() -> "No disponible (\${info.dropError})"
+                else -> info.drop.ifBlank { "—" }
+            }
+
+            content.removeAllViews()
+            content.addView(TextView(this).apply {
+                text = "Datos consultados en Oracle WMS"
+                textSize = 13f
+                setTextColor(themeMutedColor)
+                setPadding(dp(2), dp(4), dp(2), dp(14))
+            })
+
+            fun addField(label: String, value: String, emphasize: Boolean = false) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(11), dp(14), dp(11))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(themeSurfaceColor)
+                        cornerRadius = dp(10).toFloat()
+                        setStroke(dp(1), themeBorderColor)
+                    }
+                }
+                card.addView(TextView(this).apply {
+                    text = label.uppercase()
+                    textSize = 11f
+                    setTextColor(themeMutedColor)
+                })
+                card.addView(TextView(this).apply {
+                    text = value
+                    textSize = if (emphasize) 19f else 16f
+                    setTextColor(themeTextColor)
+                    typeface = if (emphasize) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+                    setTextIsSelectable(true)
+                    setPadding(0, dp(4), 0, 0)
+                })
+                content.addView(card, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(9) })
+            }
+
+            addField("LPN", info.lpn, emphasize = true)
+            addField("Nro. pallet", pallet)
+            addField("Destino", destination)
+            addField("Ubicación actual", currentLocation)
+            addField("Caída", drop)
+
+            if (mainError.isNotBlank() || info.dropError.isNotBlank()) {
+                content.addView(TextView(this).apply {
+                    text = listOf(mainError, info.dropError).filter { it.isNotBlank() }.joinToString("\n")
+                    textSize = 12f
+                    setTextColor(themed(Color.rgb(180, 55, 55), Color.rgb(255, 140, 140)))
+                    setPadding(dp(2), dp(2), dp(2), dp(6))
+                    setTextIsSelectable(true)
+                })
+            }
         }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Información del LPN")
-            .setView(body)
+            .setView(scroll)
             .setPositiveButton("Cerrar", null)
             .setNeutralButton("↻ Actualizar", null)
             .show()
 
-        fun renderInfo(info: OracleWmsView.LpnInfo) {
-            fun field(value: String, loading: Boolean): String {
-                return if (loading) "Cargando..." else value.ifBlank { "—" }
-            }
-
-            val mainError = info.mainError
-
-            val pallet = if (mainError.isNotBlank()) "no disponible"
-            else field(info.pallet, info.mainLoading)
-
-            val destination = if (mainError.isNotBlank()) "no disponible"
-            else field(info.destination, info.mainLoading)
-
-            val currentLocation = if (mainError.isNotBlank()) "no disponible"
-            else field(info.currentLocation, info.mainLoading)
-
-            val drop = when {
-                info.dropLoading -> "Cargando..."
-                info.dropError.isNotBlank() -> "no disponible (${info.dropError})"
-                else -> info.drop.ifBlank { "—" }
-            }
-
-            body.text = listOf(
-                "LPN: ${info.lpn}",
-                "Nro Pallet: $pallet",
-                "Destino: $destination",
-                "Ubic Actual: $currentLocation",
-                "Caída: $drop"
-            ).joinToString("\n")
-        }
+        dialog.window?.setLayout(
+            minOf(resources.displayMetrics.widthPixels - dp(32), dp(480)),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT
+        )
 
         fun consultar(forzar: Boolean = false) {
             val cached = lpnInfoCache[lpn]
@@ -2756,20 +2800,31 @@ class MainActivity : Activity() {
                 renderInfo(cached)
                 if (!cached.mainLoading && !cached.dropLoading) return
             } else {
-                body.text = "Consultando $lpn en Oracle..."
+                content.removeAllViews()
+                content.addView(TextView(this).apply {
+                    text = "Consultando $lpn en Oracle..."
+                    textSize = 15f
+                    setTextColor(themeMutedColor)
+                    setPadding(dp(2), dp(20), dp(2), dp(20))
+                })
             }
 
-            // Si la precarga ya está consultando este LPN, esta llamada se suscribe
-            // a esa misma consulta. El botón Actualizar solicita una nueva consulta.
+            // Se suscribe a la precarga existente; Actualizar solicita una consulta nueva.
             oracle().requestLpnInfo(lpn, force = forzar) { info, error ->
                 if (info == null) {
                     if (dialog.isShowing) {
                         sounds.play(AppSounds.Sound.ERROR)
-                        body.text = error ?: "No pude consultar el LPN."
+                        content.removeAllViews()
+                        content.addView(TextView(this).apply {
+                            text = error ?: "No pude consultar el LPN."
+                            textSize = 15f
+                            setTextColor(themeTextColor)
+                            setPadding(dp(2), dp(16), dp(2), dp(16))
+                            setTextIsSelectable(true)
+                        })
                     }
                     return@requestLpnInfo
                 }
-
                 lpnInfoCache[lpn] = info
                 if (dialog.isShowing) renderInfo(info)
             }
@@ -2778,10 +2833,8 @@ class MainActivity : Activity() {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             consultar(forzar = true)
         }
-
         consultar()
     }
-
 
 
     private fun selectTable(index: Int) {
