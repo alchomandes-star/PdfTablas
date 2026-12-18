@@ -2739,7 +2739,7 @@ class MainActivity : Activity() {
             fun addField(label: String, value: String, emphasize: Boolean = false) {
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(dp(14), dp(11), dp(14), dp(11))
+                    setPadding(dp(14), dp(11), dp(10), dp(11))
                     background = android.graphics.drawable.GradientDrawable().apply {
                         setColor(themeSurfaceColor)
                         cornerRadius = dp(10).toFloat()
@@ -2751,14 +2751,38 @@ class MainActivity : Activity() {
                     textSize = 11f
                     setTextColor(themeMutedColor)
                 })
-                card.addView(TextView(this).apply {
+                val valueRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val valueView = TextView(this).apply {
                     text = value
                     textSize = if (emphasize) 19f else 16f
                     setTextColor(themeTextColor)
                     typeface = if (emphasize) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
                     setTextIsSelectable(true)
-                    setPadding(0, dp(4), 0, 0)
+                    setPadding(0, dp(4), dp(8), 0)
+                }
+                valueRow.addView(valueView, LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                ))
+                valueRow.addView(TextView(this).apply {
+                    text = "Copiar"
+                    textSize = 13f
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    setTextColor(themeAccentColor)
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = "Copiar $label"
+                    setOnClickListener {
+                        val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
+                        Toast.makeText(this@MainActivity, "$label copiado.", Toast.LENGTH_SHORT).show()
+                    }
                 })
+                card.addView(valueRow)
                 content.addView(card, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
