@@ -91,7 +91,27 @@ private val WMS_DOWNLOAD_NAME = Regex(
     RegexOption.IGNORE_CASE,
 )
 private val SEARCH_COLUMN_OPTIONS = HEADERS.toMutableList().apply {
+    // En los PDF «Codigo Alternativo» va a la izquierda de «Codigo».
+    val code = indexOf("Codigo")
+    val alternative = indexOf("Codigo Alternativo")
+    if (code >= 0 && alternative >= 0) { this[code] = "Codigo Alternativo"; this[alternative] = "Codigo" }
     add(indexOf("Nro Cajas") + 1, "Faltantes")
+}
+
+/** Intercambia de posición «Codigo» y «Codigo Alternativo» (solo cambia el orden de las columnas). */
+private fun swapCodeColumns(table: PdfTable): PdfTable {
+    val code = table.headers.indexOf("Codigo")
+    val alternative = table.headers.indexOf("Codigo Alternativo")
+    if (code < 0 || alternative < 0) return table
+    fun <T> List<T>.swapped(): List<T> = toMutableList().also {
+        if (code < it.size && alternative < it.size) {
+            val first = it[code]; it[code] = it[alternative]; it[alternative] = first
+        }
+    }
+    return table.copy(
+        headers = table.headers.swapped(),
+        rows = table.rows.map { it.swapped() }.toMutableList(),
+    )
 }
 private data class VerticalAnchor(
     val table: PdfTable,
@@ -2195,7 +2215,7 @@ class MainActivity : Activity() {
                             cartonBoxes = imported.totalBoxes,
                         )
                     } else if (extension == "pdf" || contentResolver.getType(uri) == "application/pdf") {
-                        PackingListParser.parse(this, uri, name)
+                        swapCodeColumns(PackingListParser.parse(this, uri, name))
                     } else {
                         throw IllegalArgumentException("Formato no compatible. Usa PDF, CSV o XLSX.")
                     }
