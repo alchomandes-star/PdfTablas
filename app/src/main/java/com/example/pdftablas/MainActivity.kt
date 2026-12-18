@@ -2502,9 +2502,8 @@ class MainActivity : Activity() {
             val index = rowsPendingRender.indexOf(anchor.row)
             if (index < 0) return@doOnPreDraw
             ensureRowRendered(index)
-            val row = renderedRowAt(index) ?: return@doOnPreDraw
-            val top = tableHorizontal.top + tableContainer.top + row.top
-            val target = (top + row.height * anchor.fraction - anchor.viewportY).roundToInt()
+            val top = tableHorizontal.top + tableContainer.top + rowTopPx(index)
+            val target = (top + rowHeightPx() * anchor.fraction - anchor.viewportY).roundToInt()
             tableScroll.scrollTo(0, target.coerceAtLeast(0))
             stopVerticalScroll()
         }
