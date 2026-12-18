@@ -2821,7 +2821,7 @@ class MainActivity : Activity() {
             val currentLocation = if (mainError.isNotBlank()) "No disponible" else field(info.currentLocation, info.mainLoading)
             val drop = when {
                 info.dropLoading -> "Cargando..."
-                info.dropError.isNotBlank() -> "No disponible (\${info.dropError})"
+                info.dropError.isNotBlank() -> "No disponible (${info.dropError})"
                 else -> info.drop.ifBlank { "—" }
             }
 

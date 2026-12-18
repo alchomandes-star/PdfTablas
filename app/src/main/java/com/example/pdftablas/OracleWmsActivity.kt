@@ -1189,7 +1189,7 @@ class OracleWmsView(
             .replace(LPN_PLACEHOLDER, jsQuote(requested))
             .replace("__FLOW_ID__", id.toString())
 
-        val maxAttempts = 180
+        val maxAttempts = 480 // 2 min: MHE es lento y la Caída puede reintentarse
         var attempts = 0
 
         val poll = object : Runnable {

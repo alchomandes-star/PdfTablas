@@ -531,7 +531,21 @@ internal object OracleScripts {
 
   publish();
 
-  const dropPromise = readDrop().then(
+  // MHE es lento y a ratos falla: se reintenta la Caída (hasta 3 intentos) antes de rendirse.
+  const readDropWithRetry = async () => {
+    let lastError;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        return await readDrop();
+      } catch (error) {
+        lastError = error;
+        if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
+    throw lastError;
+  };
+
+  const dropPromise = readDropWithRetry().then(
     value => {
       data.drop = value;
       data.dropLoading = false;
