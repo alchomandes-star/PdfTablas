@@ -463,10 +463,14 @@ internal object OracleScripts {
         (() => {
           const requested = __LPN_VALUE__;
           const flow = __FLOW_ID__;
-          const existing = window.__wmsInfo;
-          if (existing && existing.flow === flow) return existing.status;
+          const jobs = window.__wmsInfoJobs = window.__wmsInfoJobs || {};
+          const existing = jobs[flow];
+          if (existing) return existing.status;
+          Object.keys(jobs).forEach(key => {
+            if (Number(key) < flow - 30) delete jobs[key];
+          });
           $ORACLE_SERVICE_JS
-          const job = window.__wmsInfo = { flow, status: 'waiting-search' };
+          const job = jobs[flow] = { flow, status: 'waiting-search' };
           const fail = message => { job.status = 'error: ' + message; };
           const PALLET = 'to_inventory_id__container_id__pallet_id__pallet_nbr';
           const DESTINATION = 'order_dtl_id__order_id__dest_facility_id__code';

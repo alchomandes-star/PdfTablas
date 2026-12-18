@@ -1095,8 +1095,25 @@ class OracleWmsView(
         val callbacks: MutableList<(LpnInfo?, String?) -> Unit> = mutableListOf()
     )
 
+    // Hasta MAX_PARALLEL_LPN_INFO consultas a la vez; el resto espera en cola.
+    private val maxParallelLpnInfo = 3
     private val pendingLpnInfoRequests = mutableListOf<PendingLpnInfoRequest>()
-    private var activeLpnInfoRequest: PendingLpnInfoRequest? = null
+    private val activeLpnInfoRequests = mutableListOf<PendingLpnInfoRequest>()
+    private var priorityLpn: String? = null
+
+    /**
+     * LPN de la pestaña abierta: cuando se libere un hueco, su consulta pendiente va primero.
+     */
+    fun setLpnInfoPriority(lpn: String?) {
+        priorityLpn = lpn?.let { normalizeLpn(it) }
+        startNextLpnInfoRequests()
+    }
+
+    /** Descarta las consultas de ese LPN que aún no han empezado (las que corren terminan). */
+    fun dropPendingLpnInfo(lpn: String?) {
+        val target = lpn?.let { normalizeLpn(it) } ?: return
+        pendingLpnInfoRequests.removeAll { it.lpn == target }
+    }
 
     /**
      * Consulta a Oracle (sin abrir Cartones) el Nro Pallet, el Destino y la Ubic Actual del LPN.
@@ -1123,45 +1140,43 @@ class OracleWmsView(
         // Una consulta normal se suma a la petición activa o pendiente del mismo LPN.
         // Una actualización forzada siempre se coloca como una nueva consulta.
         if (!force) {
-            activeLpnInfoRequest
-                ?.takeIf { it.lpn == requested }
-                ?.let {
-                    it.callbacks += onResult
-                    return
-                }
-            pendingLpnInfoRequests
-                .firstOrNull { it.lpn == requested }
-                ?.let {
-                    it.callbacks += onResult
-                    return
-                }
+            val existing = activeLpnInfoRequests.firstOrNull { it.lpn == requested }
+                ?: pendingLpnInfoRequests.firstOrNull { it.lpn == requested }
+            if (existing != null) {
+                existing.callbacks += onResult
+                return
+            }
         }
 
         pendingLpnInfoRequests += PendingLpnInfoRequest(
             lpn = requested,
             callbacks = mutableListOf(onResult)
         )
-        startNextLpnInfoRequest()
+        startNextLpnInfoRequests()
     }
 
-    private fun startNextLpnInfoRequest() {
-        if (activeLpnInfoRequest != null || pendingLpnInfoRequests.isEmpty()) return
+    private fun startNextLpnInfoRequests() {
+        while (activeLpnInfoRequests.size < maxParallelLpnInfo && pendingLpnInfoRequests.isNotEmpty()) {
+            // La pestaña abierta tiene prioridad; si no hay, orden de llegada.
+            val priorityIndex = priorityLpn
+                ?.let { target -> pendingLpnInfoRequests.indexOfFirst { it.lpn == target } }
+                ?: -1
+            val request = pendingLpnInfoRequests.removeAt(if (priorityIndex >= 0) priorityIndex else 0)
+            activeLpnInfoRequests += request
 
-        val request = pendingLpnInfoRequests.removeAt(0)
-        activeLpnInfoRequest = request
+            requestLpnInfoNow(request.lpn) { info, error ->
+                request.callbacks.toList().forEach { callback -> callback(info, error) }
 
-        requestLpnInfoNow(request.lpn) { info, error ->
-            request.callbacks.toList().forEach { callback -> callback(info, error) }
+                val finished = error != null ||
+                        (info != null && !info.mainLoading && !info.dropLoading)
 
-            val finished = error != null ||
-                (info != null && !info.mainLoading && !info.dropLoading)
-
-            if (finished && activeLpnInfoRequest === request) {
-                activeLpnInfoRequest = null
-                handler.post { startNextLpnInfoRequest() }
+                if (finished && activeLpnInfoRequests.remove(request)) {
+                    handler.post { startNextLpnInfoRequests() }
+                }
             }
         }
     }
+
     private fun requestLpnInfoNow(lpn: String, onResult: (LpnInfo?, String?) -> Unit) {
         val requested = normalizeLpn(lpn)
         if (requested == null) {
@@ -1179,11 +1194,7 @@ class OracleWmsView(
 
         val poll = object : Runnable {
             override fun run() {
-                if (id != infoRequestId) return
-
                 webView.evaluateJavascript(script) { raw ->
-                    if (id != infoRequestId) return@evaluateJavascript
-
                     val result = decodeJs(raw).orEmpty()
 
                     fun parseInfo(json: String): LpnInfo? {

@@ -255,6 +255,10 @@ class MainActivity : Activity() {
     private val tables = mutableListOf<PdfTable>()
     private val lpnInfoCache = mutableMapOf<String, OracleWmsView.LpnInfo>()
     private var selectedIndex = -1
+    // La pestaña abierta es la que Oracle consulta primero cuando hay cola.
+    private fun updateLpnInfoPriority() {
+        oracleView?.setLpnInfoPriority(current?.cartonNumber)
+    }
     private fun preloadLpnInfo(lpns: List<String>) {
         val pendientes = lpns
             .map { it.trim() }
@@ -2220,6 +2224,7 @@ class MainActivity : Activity() {
                     refreshTableColumnsState()
                     refresh(centerFocusedColumns = true, restoreVerticalPosition = true)
                     preloadLpnInfo(parsed.mapNotNull { it.cartonNumber })
+                    updateLpnInfoPriority()
                 }
                 if (errors.isNotEmpty()) {
                     AlertDialog.Builder(this)
@@ -2471,7 +2476,7 @@ class MainActivity : Activity() {
         val table = current ?: return emptyList()
         val order = sortedRows
         val hasRowFilters = (onlyMatches && query.isNotBlank()) ||
-            onlyMarked || onlyUnmarked || cartonBoxFilters.isNotEmpty() || onlyShortages
+                onlyMarked || onlyUnmarked || cartonBoxFilters.isNotEmpty() || onlyShortages
         if (!hasRowFilters) return if (order.isEmpty()) table.rows.indices.toList() else order
 
         val matchRows = if (onlyMatches && query.isNotBlank()) {
@@ -2983,6 +2988,7 @@ class MainActivity : Activity() {
         sounds.play(AppSounds.Sound.TAP)
         saveCurrentScrollPosition()
         selectedIndex = index
+        updateLpnInfoPriority()
         resetSearch()
         refreshTableColumnsState()
         refresh(centerFocusedColumns = true, restoreVerticalPosition = true)
@@ -3011,13 +3017,17 @@ class MainActivity : Activity() {
         // Si el usuario vuelve a abrir otro archivo con el mismo LPN,
         // reutilizamos los datos ya consultados en Oracle en lugar de repetir la consulta.
 
+        val closedLpn = tables[index].cartonNumber
         tables.removeAt(index)
+        // Las consultas que no han empezado se descartan; las que corren terminan y quedan en caché.
+        if (tables.none { it.cartonNumber == closedLpn }) oracleView?.dropPendingLpnInfo(closedLpn)
         selectedIndex = when {
             tables.isEmpty() -> -1
             index < selectedIndex -> selectedIndex - 1
             closingSelected -> index.coerceAtMost(tables.lastIndex)
             else -> selectedIndex
         }
+        updateLpnInfoPriority()
         if (closingSelected) {
             resetSearch()
             refreshTableColumnsState()
@@ -3080,13 +3090,13 @@ class MainActivity : Activity() {
         val firstFocusedColumn = focusedFirstColumn(table)
         val lastFocusedColumn = focusedLastColumn(table)
         val restrictColumns = isTablet && table.columnsFixed &&
-            firstFocusedColumn >= 0 && lastFocusedColumn >= firstFocusedColumn
+                firstFocusedColumn >= 0 && lastFocusedColumn >= firstFocusedColumn
         if (restrictColumns && tableHorizontal.width > 0) {
             val focusedWidth = (firstFocusedColumn..lastFocusedColumn).sumOf { columnWidths[it] }
             val availableDp = (tableHorizontal.width - dp(12)) /
-                resources.displayMetrics.density / zoom
+                    resources.displayMetrics.density / zoom
             val extraWidth = (availableDp.toInt() - focusedWidth -
-                (lastFocusedColumn - firstFocusedColumn + 1)).coerceAtLeast(0)
+                    (lastFocusedColumn - firstFocusedColumn + 1)).coerceAtLeast(0)
             if (focusedWidth > 0 && extraWidth > 0) {
                 var distributed = 0
                 for (column in firstFocusedColumn..lastFocusedColumn) {
@@ -3151,7 +3161,7 @@ class MainActivity : Activity() {
         refreshMatchCounter()
         refreshBoxColorFilterButtons()
         setTableStatus("Total de filas: ${table.rows.size}" +
-            (table.parseWarning?.let { " - $it" } ?: ""))
+                (table.parseWarning?.let { " - $it" } ?: ""))
     }
 
     /**
@@ -3185,8 +3195,8 @@ class MainActivity : Activity() {
         val rowHeight = rowHeightPx().coerceAtLeast(1)
         val contentTop = tableHorizontal.top + tableContainer.top + tableContainer.paddingTop + headerHeightPx()
         val anchorIndex = preferredIndex ?: (
-            (tableScroll.scrollY - contentTop).coerceAtLeast(0) / rowHeight
-        )
+                (tableScroll.scrollY - contentTop).coerceAtLeast(0) / rowHeight
+                )
         if (preferredIndex == null && renderedStartIndex >= 0 &&
             anchorIndex >= renderedStartIndex + 12 &&
             anchorIndex < renderedStartIndex + renderedRowsCount - 12
