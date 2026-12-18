@@ -2370,30 +2370,36 @@ class MainActivity : Activity() {
 
     private fun visibleRows(): List<Int> {
         val table = current ?: return emptyList()
-        var rows = sortedRows.ifEmpty { table.rows.indices.toList() }
-        if (onlyMatches && query.isNotBlank()) {
-            val matchRows = matches.mapTo(mutableSetOf()) { it.row }
-            rows = rows.filter(matchRows::contains)
-        }
-        if (onlyUnmarked || onlyMarked) {
-            val markedRows = table.painted.mapTo(mutableSetOf()) { it.row }
-            rows = if (onlyMarked) {
-                rows.filter(markedRows::contains)
-            } else {
-                rows.filter { it !in markedRows }
+        val order = sortedRows
+        val matchRows = if (onlyMatches && query.isNotBlank()) {
+            matches.asSequence().map { it.row }.toHashSet()
+        } else null
+        val markedRows = if (onlyMarked || onlyUnmarked) {
+            table.painted.asSequence().map { it.row }.toHashSet()
+        } else null
+        val boxesColumn = if (cartonBoxFilters.isNotEmpty()) table.headers.indexOf("Nro Cajas") else -1
+        val shortagesColumn = if (onlyShortages) table.headers.indexOf("Faltantes") else -1
+        val result = ArrayList<Int>()
+        val rowCount = if (order.isEmpty()) table.rows.size else order.size
+
+        // Una sola pasada evita encadenar filter() y crear varias listas intermedias
+        // del tamaño completo de la tabla.
+        for (position in 0 until rowCount) {
+            val rowIndex = if (order.isEmpty()) position else order[position]
+            if (matchRows != null && rowIndex !in matchRows) continue
+            if (markedRows != null) {
+                val marked = rowIndex in markedRows
+                if (onlyMarked && !marked) continue
+                if (onlyUnmarked && marked) continue
             }
+            if (boxesColumn >= 0 && cartonBoxesBand(
+                    table.rows[rowIndex].getOrElse(boxesColumn) { "" },
+                ) !in cartonBoxFilters) continue
+            if (shortagesColumn >= 0 &&
+                table.rows[rowIndex].getOrElse(shortagesColumn) { "" }.isBlank()) continue
+            result.add(rowIndex)
         }
-        if (cartonBoxFilters.isNotEmpty()) {
-            rows = rows.filter { row ->
-                val column = table.headers.indexOf("Nro Cajas")
-                cartonBoxesBand(table.rows[row].getOrElse(column) { "" }) in cartonBoxFilters
-            }
-        }
-        val column = table.headers.indexOf("Faltantes")
-        if (onlyShortages && column >= 0) {
-            rows = rows.filter { table.rows[it].getOrElse(column) { "" }.isNotBlank() }
-        }
-        return rows
+        return result
     }
 
     private fun refreshFilterIndicator() {
@@ -2449,12 +2455,12 @@ class MainActivity : Activity() {
 
     private fun captureVerticalAnchor(): VerticalAnchor? {
         val table = current ?: return null
-        val visible = visibleRows()
         val center = tableScroll.scrollY + tableScroll.height / 2f
         val containerTop = tableHorizontal.top + tableContainer.top
         var bestIndex = -1
         var bestDistance = Float.MAX_VALUE
-        for (index in visible.indices) {
+        // Solo las filas realmente creadas tienen coordenadas y altura medibles.
+        for (index in 0 until renderedRowsCount) {
             val row = tableContainer.getChildAt(index + 1) ?: continue
             if (row.height <= 0) continue
             val top = containerTop + row.top
@@ -2474,7 +2480,7 @@ class MainActivity : Activity() {
         val fraction = ((center - top) / row.height).coerceIn(0f, 1f)
         val viewportY = top + row.height * fraction - tableScroll.scrollY
         stopVerticalScroll()
-        return VerticalAnchor(table, visible[bestIndex], fraction, viewportY)
+        return VerticalAnchor(table, rowsPendingRender.getOrNull(bestIndex) ?: return null, fraction, viewportY)
     }
 
     private fun restoreVerticalAnchor(anchor: VerticalAnchor?) {
