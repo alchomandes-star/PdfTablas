@@ -335,7 +335,7 @@ internal object OracleScripts {
           });
           const token = tokenField.value;
 
-          const call = (service, parmMap, args, fields, pageSize, moduleName, screenName) => new Promise((resolve, reject) => {
+          const call = (service, parmMap, args, fields, pageSize, moduleName, screenName, serviceKwargs) => new Promise((resolve, reject) => {
             const params = new URLSearchParams();
             params.append('service_name', 'cw_service.' + service);
             params.append('curr_fac', currFac);
@@ -347,7 +347,7 @@ internal object OracleScripts {
             params.append('records_per_page', String(pageSize || SMALL_PAGE));
             params.append('requested_page_num', '1');
             params.append('service_args', JSON.stringify(args || []));
-            params.append('service_kwargs', '{}');
+            params.append('service_kwargs', JSON.stringify(serviceKwargs || {}));
             params.append('fieldstoIncludeLiteralsMap', '{}');
             params.append('module_name', moduleName || 'ObContainerView');
             params.append('screen_name', screenName || 'Cartones');
@@ -490,7 +490,7 @@ internal object OracleScripts {
             const response = await call(
               'search_from_mhe_ob_lpn_hdrs', parm, [],
               ['ob_lpn_nbr', 'current_location', 'packed_ts', 'id'], SMALL_PAGE,
-              'FromMheObLpnHdrView', 'MHE Cartones'
+              'FromMheObLpnHdrView', 'MHE Cartones', { return_values_map: true }
             );
             if (!response || !response.success || !Array.isArray(response.result_set)) {
               throw new Error('MHE Cartones no respondió.');
@@ -501,7 +501,11 @@ internal object OracleScripts {
               return String(value || '');
             };
             mine.sort((a, b) => stamp(b).localeCompare(stamp(a)) || Number(b.id) - Number(a.id));
-            return mine.length ? String(mine[0].current_location == null ? '' : mine[0].current_location).trim() : '';
+            const raw = mine.length ? mine[0].current_location : '';
+            const location = raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, '_value')
+            ? raw._value
+            : raw;
+            return String(location == null ? '' : location).trim();
           };
 
           (async () => {
