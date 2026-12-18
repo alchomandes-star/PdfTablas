@@ -2642,6 +2642,7 @@ class MainActivity : Activity() {
     }
 
     /** Muestra el Nro Pallet, el Destino y la Ubic Actual del LPN de la pestaña actual. */
+
     private fun showLpnInfo() {
         val lpn = current?.cartonNumber
         if (lpn == null) {
@@ -2649,32 +2650,69 @@ class MainActivity : Activity() {
             Toast.makeText(this, "La pestaña actual no tiene un LPN.", Toast.LENGTH_SHORT).show()
             return
         }
+
         val body = TextView(this).apply {
             text = "Consultando $lpn en Oracle..."
             textSize = 17f
             setTextIsSelectable(true)
             setPadding(dp(24), dp(16), dp(24), dp(8))
         }
+
         val dialog = AlertDialog.Builder(this)
             .setTitle("Información del LPN")
             .setView(body)
             .setPositiveButton("Cerrar", null)
             .show()
+
         oracle().requestLpnInfo(lpn) { info, error ->
             if (!dialog.isShowing) return@requestLpnInfo
+
             if (info == null) {
                 sounds.play(AppSounds.Sound.ERROR)
                 body.text = error ?: "No pude consultar el LPN."
                 return@requestLpnInfo
             }
-            fun value(text: String) = text.ifBlank { "—" }
-            body.text = "LPN: ${info.lpn}\n" +
-                    "Nro Pallet: ${value(info.pallet)}\n" +
-                    "Destino: ${value(info.destination)}\n" +
-                    "Ubic Actual: ${value(info.currentLocation)}\n" +
-                    "Caída: " + if (info.dropError.isNotBlank()) "no disponible (${info.dropError})" else value(info.drop)
+
+            fun field(value: String, loading: Boolean): String {
+                return if (loading) "Cargando..." else value.ifBlank { "—" }
+            }
+
+            val mainError = info.mainError
+
+            val pallet = if (mainError.isNotBlank()) {
+                "no disponible"
+            } else {
+                field(info.pallet, info.mainLoading)
+            }
+
+            val destination = if (mainError.isNotBlank()) {
+                "no disponible"
+            } else {
+                field(info.destination, info.mainLoading)
+            }
+
+            val currentLocation = if (mainError.isNotBlank()) {
+                "no disponible"
+            } else {
+                field(info.currentLocation, info.mainLoading)
+            }
+
+            val drop = when {
+                info.dropLoading -> "Cargando..."
+                info.dropError.isNotBlank() -> "no disponible (${info.dropError})"
+                else -> info.drop.ifBlank { "—" }
+            }
+
+            body.text = listOf(
+                "LPN: ${info.lpn}",
+                "Nro Pallet: $pallet",
+                "Destino: $destination",
+                "Ubic Actual: $currentLocation",
+                "Caída: $drop"
+            ).joinToString("\n")
         }
     }
+
 
     private fun selectTable(index: Int) {
         if (index !in tables.indices || index == selectedIndex) return

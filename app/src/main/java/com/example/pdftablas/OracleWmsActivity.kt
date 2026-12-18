@@ -1083,6 +1083,9 @@ class OracleWmsView(
         val currentLocation: String,
         val drop: String,
         val dropError: String,
+        val mainLoading: Boolean = false,
+        val dropLoading: Boolean = false,
+        val mainError: String = "",
     )
 
     private var infoRequestId = 0
@@ -1091,57 +1094,88 @@ class OracleWmsView(
      * Consulta a Oracle (sin abrir Cartones) el Nro Pallet, el Destino y la Ubic Actual del LPN.
      * Llama a [onResult] con los datos, o con un mensaje de error.
      */
+    f
     fun requestLpnInfo(lpn: String, onResult: (LpnInfo?, String?) -> Unit) {
         val requested = normalizeLpn(lpn)
         if (requested == null) {
             onResult(null, "No hay un LPN para consultar.")
             return
         }
+
         val id = ++infoRequestId
         val script = LPN_INFO_SCRIPT_TEMPLATE
             .replace(LPN_PLACEHOLDER, jsQuote(requested))
             .replace("__FLOW_ID__", id.toString())
+
         val maxAttempts = 90
         var attempts = 0
+
         val poll = object : Runnable {
             override fun run() {
                 if (id != infoRequestId) return
+
                 webView.evaluateJavascript(script) { raw ->
                     if (id != infoRequestId) return@evaluateJavascript
+
                     val result = decodeJs(raw).orEmpty()
-                    when {
-                        result.startsWith("info:") -> {
-                            val info = try {
-                                JSONObject(result.removePrefix("info:")).let {
-                                    LpnInfo(
-                                        lpn = it.optString("lpn"),
-                                        pallet = it.optString("pallet"),
-                                        destination = it.optString("destination"),
-                                        currentLocation = it.optString("currentLocation"),
-                                        drop = it.optString("drop"),
-                                        dropError = it.optString("dropError"),
-                                    )
-                                }
-                            } catch (error: JSONException) {
-                                null
+
+                    fun parseInfo(json: String): LpnInfo? {
+                        return try {
+                            JSONObject(json).let {
+                                LpnInfo(
+                                    lpn = it.optString("lpn"),
+                                    pallet = it.optString("pallet"),
+                                    destination = it.optString("destination"),
+                                    currentLocation = it.optString("currentLocation"),
+                                    drop = it.optString("drop"),
+                                    dropError = it.optString("dropError"),
+                                    mainLoading = it.optBoolean("mainLoading"),
+                                    dropLoading = it.optBoolean("dropLoading"),
+                                    mainError = it.optString("mainError")
+                                )
                             }
+                        } catch (error: JSONException) {
+                            null
+                        }
+                    }
+
+                    when {
+                        result.startsWith("partial:") -> {
+                            val info = parseInfo(result.removePrefix("partial:"))
+                            if (info != null) {
+                                onResult(info, null)
+                                handler.postDelayed(this, 250L)
+                            } else {
+                                onResult(null, "Oracle devolvió datos parciales que no pude leer.")
+                            }
+                        }
+
+                        result.startsWith("info:") -> {
+                            val info = parseInfo(result.removePrefix("info:"))
                             if (info != null) onResult(info, null)
                             else onResult(null, "Oracle devolvió datos que no pude leer.")
                         }
+
                         result.startsWith("error:") ->
                             onResult(null, result.removePrefix("error:").trim())
+
                         ++attempts >= maxAttempts -> onResult(
                             null,
-                            if (result == "waiting-session") "Oracle no está listo. Ábrelo e inicia sesión."
-                            else "Oracle no respondió a tiempo.",
+                            if (result == "waiting-session")
+                                "Oracle no está listo. Ábrelo e inicia sesión."
+                            else
+                                "Oracle no respondió a tiempo."
                         )
-                        else -> handler.postDelayed(this, 500L)
+
+                        else -> handler.postDelayed(this, 250L)
                     }
                 }
             }
         }
+
         poll.run()
     }
+
 
     private fun downloadDirectPdf(id: Int, url: String) {
         if (!isCurrent(id)) return

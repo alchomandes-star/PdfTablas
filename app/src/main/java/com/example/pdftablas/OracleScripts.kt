@@ -509,27 +509,58 @@ internal object OracleScripts {
           };
 
           (async () => {
-            try {
-              const dropPromise = readDrop().then(
-                value => ({ value, error: '' }),
-                error => ({ value: '', error: error && error.message ? error.message : 'falló' })
-              );
-              const rows = await findRows([PALLET, DESTINATION, DESTINATION_NAME, CURRENT_LOCATION]);
-              const drop = await dropPromise;
-              job.status = 'info:' + JSON.stringify({
-                drop: drop.value,
-                dropError: drop.error,
-                lpn: requested,
-                pallet: values(rows, PALLET),
-                destination: destinations(rows),
-                currentLocation: values(rows, CURRENT_LOCATION),
-                rows: rows.length
-              });
-            } catch (error) {
-              fail(error && error.message ? error.message : 'falló la consulta.');
-            }
-          })();
-          return job.status;
+  const data = {
+    lpn: requested,
+    pallet: '',
+    destination: '',
+    currentLocation: '',
+    drop: '',
+    dropError: '',
+    mainLoading: true,
+    dropLoading: true,
+    mainError: ''
+  };
+
+  const publish = () => {
+    job.status = 'partial:' + JSON.stringify(data);
+  };
+
+  publish();
+
+  const dropPromise = readDrop().then(
+    value => {
+      data.drop = value;
+      data.dropLoading = false;
+      publish();
+    },
+    error => {
+      data.dropError = error && error.message ? error.message : 'falló';
+      data.dropLoading = false;
+      publish();
+    }
+  );
+
+  const mainPromise = findRows([
+    PALLET, DESTINATION, DESTINATION_NAME, CURRENT_LOCATION
+  ]).then(rows => {
+    data.pallet = values(rows, PALLET);
+    data.destination = destinations(rows);
+    data.currentLocation = values(rows, CURRENT_LOCATION);
+    data.mainLoading = false;
+    publish();
+  }).catch(error => {
+    data.mainError = error && error.message
+      ? error.message
+      : 'falló la consulta';
+    data.mainLoading = false;
+    publish();
+  });
+
+  await Promise.all([dropPromise, mainPromise]);
+
+  job.status = 'info:' + JSON.stringify(data);
+})();
+return job.status;
         })()
     """.trimIndent()
 
