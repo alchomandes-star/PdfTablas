@@ -2306,13 +2306,11 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val rowOrder = if (sortedColumn >= 0) {
-            sortedRows.withIndex().associate { it.value to it.index }
-        } else {
-            table.rows.indices.withIndex().associate { it.value to it.index }
-        }
+        val rowOrder = IntArray(table.rows.size) { Int.MAX_VALUE }
+        val order = if (sortedColumn >= 0) sortedRows else table.rows.indices
+        order.forEachIndexed { position, row -> rowOrder[row] = position }
         matches = found.sortedWith(
-            compareBy<CellRef> { rowOrder[it.row] ?: Int.MAX_VALUE }.thenBy { it.column },
+            compareBy<CellRef> { rowOrder.getOrElse(it.row) { Int.MAX_VALUE } }.thenBy { it.column },
         )
         matchIndex = matchIndex.coerceIn(0, max(0, matches.lastIndex))
         evaluatedQuery = query
@@ -2484,8 +2482,9 @@ class MainActivity : Activity() {
         if (anchor == null) return
         tableScroll.doOnPreDraw {
             if (generation != verticalAnchorGeneration || current !== anchor.table) return@doOnPreDraw
-            val index = visibleRows().indexOf(anchor.row)
+            val index = rowsPendingRender.indexOf(anchor.row)
             if (index < 0) return@doOnPreDraw
+            ensureRowRendered(index)
             val row = tableContainer.getChildAt(index + 1) ?: return@doOnPreDraw
             val top = tableHorizontal.top + tableContainer.top + row.top
             val target = (top + row.height * anchor.fraction - anchor.viewportY).roundToInt()
@@ -2826,6 +2825,67 @@ class MainActivity : Activity() {
         refreshFilterIndicator()
         val table = current ?: run {
             tableContainer.removeAllViews()
+            rowsPendingRender = emptyList()
+            renderedRowsCount = 0
+            renderTableRef = null
+            if (::matchCounter.isInitialized) matchCounter.text = "0/0"
+            setTableStatus("Abre un archivo para empezar.")
+            return
+        }
+
+        // Mantener el orden de filas calculado antes de crear las vistas.
+        sortedRows = if (sortedColumn >= 0 && sortedColumn < table.headers.size) {
+            val direction = if (sortDescending) -1 else 1
+            val descriptionColumn = table.headers.indexOfFirst {
+                it.equals("Descripcion", ignoreCase = true)
+            }
+            val descriptionSortValues = if (sortedColumn == descriptionColumn) {
+                table.rows.map { row -> normalize(row.getOrElse(sortedColumn) { "" }.trim()) }
+            } else null
+            table.rows.indices.sortedWith { a, b ->
+                val comparison = descriptionSortValues?.let { values ->
+                    values[a].compareTo(values[b])
+                } ?: compareCells(
+                    table.rows[a].getOrElse(sortedColumn) { "" },
+                    table.rows[b].getOrElse(sortedColumn) { "" },
+                )
+                direction * comparison
+            }
+        } else table.rows.indices.toList()
+
+        val activeMatch = matches.getOrNull(matchIndex)
+        val rowOrder = IntArray(table.rows.size) { Int.MAX_VALUE }
+        sortedRows.forEachIndexed { position, row -> rowOrder[row] = position }
+        matches = matches.sortedWith(
+            compareBy<CellRef> { rowOrder.getOrElse(it.row) { Int.MAX_VALUE } }.thenBy { it.column },
+        )
+        val activeMatchIndex = activeMatch?.let { matches.indexOf(it) } ?: -1
+        matchIndex = if (activeMatchIndex >= 0) activeMatchIndex
+        else matchIndex.coerceIn(0, max(0, matches.lastIndex))
+
+        val columnWidths = tableColumnWidths(table)
+        val firstFocusedColumn = focusedFirstColumn(table)
+        val lastFocusedColumn = focusedLastColumn(table)
+        val restrictColumns = isTablet && table.columnsFixed &&
+            firstFocusedColumn >= 0 && lastFocusedColumn >= firstFocusedColumn
+        if (restrictColumns && tableHorizontal.width > 0) {
+            val focusedWidth = (firstFocusedColumn..lastFocusedColumn).sumOf { columnWidths[it] }
+            val availableDp = (tableHorizontal.width - dp(12)) /
+                resources.displayMetrics.density / zoom
+            val extraWidth = (availableDp.toInt() - focusedWidth -
+                (lastFocusedColumn - firstFocusedColumn + 1)).coerceAtLeast(0)
+            if (focusedWidth > 0 && extraWidth > 0) {
+                var distributed = 0
+                for (column in firstFocusedColumn..lastFocusedColumn) {
+                    val addition = if (column == lastFocusedColumn) extraWidth - distributed
+                    else (extraWidth.toLong() * columnWidths[column] / focusedWidth).toInt()
+                    columnWidths[column] += addition
+                    distributed += addition
+                }
+            }
+        }
+
+        tableContainer.removeAllViews()
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = false
@@ -2835,9 +2895,12 @@ class MainActivity : Activity() {
                 if (sortDescending) " ▼" else " ▲"
             } else ""
             val cell = cellView(
-                displayHeader(table, header) + suffix, appTheme.headerBackground, Color.WHITE, true, column, columnWidths,
+                displayHeader(table, header) + suffix,
+                appTheme.headerBackground, Color.WHITE, true, column, columnWidths,
             )
-            if (restrictColumns && column !in firstFocusedColumn..lastFocusedColumn) cell.visibility = View.GONE
+            if (restrictColumns && column !in firstFocusedColumn..lastFocusedColumn) {
+                cell.visibility = View.GONE
+            }
             cell.setOnClickListener {
                 if (sortedColumn == column) sortDescending = !sortDescending
                 else {
@@ -2865,9 +2928,9 @@ class MainActivity : Activity() {
         appendNextRows()
         refreshMatchCounter()
         refreshBoxColorFilterButtons()
-        setTableStatus("Total de filas: ${table.rows.size}" + (table.parseWarning?.let { " - $it" } ?: ""))
+        setTableStatus("Total de filas: ${table.rows.size}" +
+            (table.parseWarning?.let { " - $it" } ?: ""))
     }
-
 
     /**
      * Dibuja solo un bloque de filas. Las siguientes se crean al acercarse
@@ -3029,8 +3092,9 @@ class MainActivity : Activity() {
             val sortedSuffix = if (column == table.sortedColumn) " ▲" else ""
             var requiredPixels = headerPaint.measureText(displayHeader(table, table.headers[column]) + sortedSuffix)
             // Medir una muestra acotada evita recorrer millones de textos en cada render.
-            for (row in table.rows.take(300)) {
-                val value = row.getOrElse(column) { "" }
+            val sampleCount = minOf(table.rows.size, 300)
+            for (rowIndex in 0 until sampleCount) {
+                val value = table.rows[rowIndex].getOrElse(column) { "" }
                 val textWidth = if (table.headers[column] == "Descripcion") {
                     minimumTwoLineWidth(value, bodyPaint)
                 } else {
