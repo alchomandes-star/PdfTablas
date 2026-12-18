@@ -2342,18 +2342,20 @@ class MainActivity : Activity() {
         val visibleIndex = rowsPendingRender.indexOf(cell.row)
         if (visibleIndex < 0) return
         ensureRowRendered(visibleIndex)
-        val row = renderedRowAt(visibleIndex) ?: return
-        val matchedCell = row.getChildAt(cell.column) ?: return
+        val columnLeft = (0 until cell.column).sumOf { column ->
+            dp((renderColumnWidths.getOrElse(column) { 0 } * zoom).roundToInt())
+        }
+        val cellWidth = dp((renderColumnWidths.getOrElse(cell.column) { 0 } * zoom).roundToInt())
         tableScroll.post {
             if (current !== table) return@post
-            val cellLeft = row.left + matchedCell.left
-            val cellRight = row.left + matchedCell.right
+            val cellLeft = columnLeft
+            val cellRight = cellLeft + cellWidth
             val visibleLeft = tableHorizontal.scrollX
             val visibleRight = visibleLeft + tableHorizontal.width
             val targetX = if (tableColumnsFixed) {
                 visibleLeft
             } else if (center) {
-                (cellLeft + (cellRight - cellLeft) / 2 - tableHorizontal.width / 2)
+                (cellLeft + cellWidth / 2 - tableHorizontal.width / 2)
                     .coerceIn(0, (tableContainer.width - tableHorizontal.width).coerceAtLeast(0))
             } else {
                 when {
@@ -2363,10 +2365,11 @@ class MainActivity : Activity() {
                 }.coerceAtLeast(0)
             }
             tableHorizontal.smoothScrollTo(targetX, 0)
+            val rowTop = rowTopPx(visibleIndex)
             val targetY = if (center) {
-                row.top + row.height / 2 - tableScroll.height / 2
+                rowTop + rowHeightPx() / 2 - tableScroll.height / 2
             } else {
-                row.top
+                rowTop
             }
             tableScroll.smoothScrollTo(0, targetY.coerceAtLeast(0))
         }
