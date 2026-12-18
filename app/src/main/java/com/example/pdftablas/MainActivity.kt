@@ -238,6 +238,20 @@ class MainActivity : Activity() {
     internal val themeBackgroundColor: Int get() = themed(Color.rgb(245, 247, 250), Color.rgb(20, 25, 33))
     internal val themeSurfaceColor: Int get() = themed(Color.WHITE, Color.rgb(36, 44, 55))
     internal val themeBorderColor: Int get() = themed(BORDER, Color.rgb(70, 81, 96))
+    // El borde del encabezado se deriva de su propio color para integrarse con cada tema.
+    // Carmesí conserva exactamente el borde que ya tenía.
+    private val themeHeaderBorderColor: Int
+        get() {
+            if (appTheme == AppTheme.CARMESI) return Color.WHITE
+            val header = appTheme.headerBackground
+            val background = themeBackgroundColor
+            val mix = 0.28f
+            return Color.rgb(
+                (Color.red(header) * (1f - mix) + Color.red(background) * mix).toInt(),
+                (Color.green(header) * (1f - mix) + Color.green(background) * mix).toInt(),
+                (Color.blue(header) * (1f - mix) + Color.blue(background) * mix).toInt(),
+            )
+        }
     private val tables = mutableListOf<PdfTable>()
     private val lpnInfoCache = mutableMapOf<String, OracleWmsView.LpnInfo>()
     private var selectedIndex = -1
@@ -3095,7 +3109,7 @@ class MainActivity : Activity() {
             } else ""
             val cell = cellView(
                 displayHeader(table, header) + suffix,
-                appTheme.headerBackground, Color.WHITE, true, column, columnWidths,
+                appTheme.headerBackground, themeHeaderBorderColor, true, column, columnWidths,
             )
             if (restrictColumns && column !in firstFocusedColumn..lastFocusedColumn) {
                 cell.visibility = View.GONE
