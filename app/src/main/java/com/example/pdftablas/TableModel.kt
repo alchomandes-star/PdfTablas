@@ -42,9 +42,23 @@ internal data class PdfTable(
         get() = normalizedRowsCache ?: rows.map { row -> row.map(::normalizeSearchText) }
             .also { normalizedRowsCache = it }
 
+    // ¿Hay algún dato en esa columna? Se guarda el resultado para no recorrer todas las filas
+    // en cada dibujo; se recalcula si cambian las filas (setCell o distinto número de filas).
+    private var columnValueCache: Triple<Int, Int, Boolean>? = null
+
+    fun hasValueInColumn(column: Int): Boolean {
+        columnValueCache?.let { (cachedColumn, cachedRows, result) ->
+            if (cachedColumn == column && cachedRows == rows.size) return result
+        }
+        val result = rows.any { it.getOrElse(column) { "" }.isNotBlank() }
+        columnValueCache = Triple(column, rows.size, result)
+        return result
+    }
+
     fun setCell(row: Int, column: Int, value: String) {
         rows[row] = rows[row].toMutableList().apply { set(column, value) }
         normalizedRowsCache = null
+        columnValueCache = null
     }
 }
 

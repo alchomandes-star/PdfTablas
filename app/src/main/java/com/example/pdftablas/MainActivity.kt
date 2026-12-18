@@ -1342,7 +1342,8 @@ class MainActivity : Activity() {
     private val isTablet: Boolean
         get() = resources.configuration.smallestScreenWidthDp >= 600
 
-    private fun setZoom(value: Float, fitToScreen: Boolean = false) {
+    // render = false: el llamador dibuja la tabla una sola vez después (evita doble render).
+    private fun setZoom(value: Float, fitToScreen: Boolean = false, render: Boolean = true) {
         val minimumZoom = if (isTablet) minOf(0.25f, zoom) else if (current?.shortagesMode == true) 0.25f else 0.5f
         val maximumZoom = if (isTablet) maxOf(1.6f, zoom, if (fitToScreen) value else 1.6f) else 1.6f
         val next = value.coerceIn(if (isTablet && fitToScreen) 0.01f else minimumZoom, maximumZoom)
@@ -1355,7 +1356,7 @@ class MainActivity : Activity() {
         // Un zoom manual desactiva "Fijar" y "Faltantes"; un solo toque los vuelve a activar.
         if (!fitToScreen) releaseCenteredModes()
         if (::zoomLabel.isInitialized) zoomLabel.text = "${(zoom * 100).roundToInt()}%"
-        renderTable()
+        if (render) renderTable()
         if (manual) {
             horizontalAnchor?.let { restoreHorizontalAnchor(it) }
             verticalAnchor?.let { restoreVerticalAnchor(it) }
@@ -1443,7 +1444,7 @@ class MainActivity : Activity() {
         tableHorizontal.horizontalScrollLocked = table.columnsFixed
         refreshAdjustButton()
         refreshShortagesButton()
-        if (table.shortagesMode) setZoom(initialFocusedZoom(table), fitToScreen = true)
+        if (table.shortagesMode) setZoom(initialFocusedZoom(table), fitToScreen = true, render = false)
         renderTable()
         if (table.shortagesMode) scrollToInitialColumns()
         restoreVerticalAnchor(anchor)
@@ -1461,8 +1462,7 @@ class MainActivity : Activity() {
             "Centrar columnas hasta Faltantes"
         }
         val column = table?.headers?.indexOf("Faltantes") ?: -1
-        val hasShortages = column >= 0 && table != null &&
-                table.rows.any { it.getOrElse(column) { "" }.isNotBlank() }
+        val hasShortages = column >= 0 && table != null && table.hasValueInColumn(column)
         onlyShortagesCheck.visibility = if (hasShortages) View.VISIBLE else View.GONE
         if (!hasShortages && onlyShortagesCheck.isChecked) {
             syncingShortageFilter = true
@@ -1478,7 +1478,7 @@ class MainActivity : Activity() {
         tableColumnsFixed = true
         tableHorizontal.horizontalScrollLocked = true
         refreshAdjustButton()
-        setZoom(initialFocusedZoom(table), fitToScreen = true)
+        setZoom(initialFocusedZoom(table), fitToScreen = true, render = false)
         renderTable()
         scrollToInitialColumns()
         if (revealMatch && query.isNotBlank() && matches.isNotEmpty()) revealCurrentMatch(center = true)
@@ -1527,7 +1527,7 @@ class MainActivity : Activity() {
         tableHorizontal.horizontalScrollLocked = false
         refreshAdjustButton()
         refreshShortagesButton()
-        setZoom(initialFocusedZoom(table), fitToScreen = true)
+        setZoom(initialFocusedZoom(table), fitToScreen = true, render = false)
         renderTable()
         tableHorizontal.post { tableHorizontal.scrollTo(0, 0) }
         restoreVerticalAnchor(anchor)
