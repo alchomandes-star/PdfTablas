@@ -271,7 +271,7 @@ class MainActivity : Activity() {
     private val cartonBoxFilters = mutableSetOf<CartonBoxBand>()
     private val cartonBoxFilterButtons = mutableMapOf<CartonBoxBand, Button>()
     private var sortedRows: List<Int> = emptyList()
-    private var rowsPendingRender: List<Int> = emptyList()
+    private var rowsPendingRender: IntArray = intArrayOf()
     private var renderedRowsCount = 0
     private var renderColumnWidths = intArrayOf()
     private var renderSearchTerms: List<String> = emptyList()
@@ -2839,7 +2839,7 @@ class MainActivity : Activity() {
         refreshFilterIndicator()
         val table = current ?: run {
             tableContainer.removeAllViews()
-            rowsPendingRender = emptyList()
+            rowsPendingRender = intArrayOf()
             renderedRowsCount = 0
             renderTableRef = null
             if (::matchCounter.isInitialized) matchCounter.text = "0/0"
@@ -2930,7 +2930,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
 
-        rowsPendingRender = visibleRows()
+        rowsPendingRender = visibleRows().toIntArray()
         renderedRowsCount = 0
         renderColumnWidths = columnWidths
         renderSearchTerms = words(query)
