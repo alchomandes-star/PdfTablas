@@ -273,6 +273,9 @@ class MainActivity : Activity() {
     private var sortedRows: List<Int> = emptyList()
     private var rowsPendingRender: IntArray = intArrayOf()
     private var renderedRowsCount = 0
+    private var renderedStartIndex = 0
+    private var topRowsSpacer: View? = null
+    private var bottomRowsSpacer: View? = null
     private var renderColumnWidths = intArrayOf()
     private var renderSearchTerms: List<String> = emptyList()
     private var renderMatchingCells: Set<CellRef> = emptySet()
@@ -1049,11 +1052,8 @@ class MainActivity : Activity() {
             isFillViewport = true
             addView(tableHorizontal)
         }
-        tableScroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-            val content = tableScroll.getChildAt(0)
-            if (content != null && scrollY + tableScroll.height >= content.height - dp(900)) {
-                appendNextRows()
-            }
+        tableScroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            renderRowsWindow()
         }
         tableContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2342,7 +2342,7 @@ class MainActivity : Activity() {
         val visibleIndex = rowsPendingRender.indexOf(cell.row)
         if (visibleIndex < 0) return
         ensureRowRendered(visibleIndex)
-        val row = tableContainer.getChildAt(visibleIndex + 1) as? ViewGroup ?: return
+        val row = renderedRowAt(visibleIndex) ?: return
         val matchedCell = row.getChildAt(cell.column) ?: return
         tableScroll.post {
             if (current !== table) return@post
@@ -2468,8 +2468,8 @@ class MainActivity : Activity() {
         var bestIndex = -1
         var bestDistance = Float.MAX_VALUE
         // Solo las filas realmente creadas tienen coordenadas y altura medibles.
-        for (index in 0 until renderedRowsCount) {
-            val row = tableContainer.getChildAt(index + 1) ?: continue
+        for (index in renderedStartIndex until (renderedStartIndex + renderedRowsCount)) {
+            val row = renderedRowAt(index) ?: continue
             if (row.height <= 0) continue
             val top = containerTop + row.top
             val distance = when {
@@ -2483,7 +2483,7 @@ class MainActivity : Activity() {
             }
         }
         if (bestIndex < 0) return null
-        val row = tableContainer.getChildAt(bestIndex + 1) ?: return null
+        val row = renderedRowAt(bestIndex) ?: return null
         val top = containerTop + row.top
         val fraction = ((center - top) / row.height).coerceIn(0f, 1f)
         val viewportY = top + row.height * fraction - tableScroll.scrollY
@@ -2499,7 +2499,7 @@ class MainActivity : Activity() {
             val index = rowsPendingRender.indexOf(anchor.row)
             if (index < 0) return@doOnPreDraw
             ensureRowRendered(index)
-            val row = tableContainer.getChildAt(index + 1) ?: return@doOnPreDraw
+            val row = renderedRowAt(index) ?: return@doOnPreDraw
             val top = tableHorizontal.top + tableContainer.top + row.top
             val target = (top + row.height * anchor.fraction - anchor.viewportY).roundToInt()
             tableScroll.scrollTo(0, target.coerceAtLeast(0))
@@ -2841,6 +2841,9 @@ class MainActivity : Activity() {
             tableContainer.removeAllViews()
             rowsPendingRender = intArrayOf()
             renderedRowsCount = 0
+            renderedStartIndex = 0
+            topRowsSpacer = null
+            bottomRowsSpacer = null
             renderTableRef = null
             if (::matchCounter.isInitialized) matchCounter.text = "0/0"
             setTableStatus("Abre un archivo para empezar.")
@@ -2929,9 +2932,18 @@ class MainActivity : Activity() {
         tableContainer.addView(headerRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
+        topRowsSpacer = View(this)
+        bottomRowsSpacer = View(this)
+        tableContainer.addView(topRowsSpacer, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0,
+        ))
+        tableContainer.addView(bottomRowsSpacer, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0,
+        ))
 
         rowsPendingRender = visibleRows().toIntArray()
         renderedRowsCount = 0
+        renderedStartIndex = 0
         renderColumnWidths = columnWidths
         renderSearchTerms = words(query)
         renderMatchingCells = matches.toHashSet()
@@ -2947,19 +2959,60 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Dibuja solo un bloque de filas. Las siguientes se crean al acercarse
-     * al final del ScrollView, evitando miles de Views simultáneas.
+     * Mantiene una ventana acotada de filas en memoria. Los espaciadores conservan
+     * la altura y la posición lógica de toda la tabla sin crear una View por fila.
      */
+    private fun rowHeightPx(): Int = dp(maxOf(44, (56f * zoom).roundToInt()))
+
+    private fun headerHeightPx(): Int = dp(maxOf(44, (52f * zoom).roundToInt()))
+
+    private fun rowTopPx(visibleIndex: Int): Int =
+        tableContainer.paddingTop + headerHeightPx() + visibleIndex.coerceAtLeast(0) * rowHeightPx()
+
+    private fun renderedRowAt(visibleIndex: Int): ViewGroup? {
+        if (visibleIndex !in renderedStartIndex until (renderedStartIndex + renderedRowsCount)) return null
+        return tableContainer.getChildAt(2 + visibleIndex - renderedStartIndex) as? ViewGroup
+    }
+
     private fun appendNextRows(untilIndex: Int = Int.MAX_VALUE) {
+        if (untilIndex != Int.MAX_VALUE && untilIndex >= 0) {
+            renderRowsWindow(untilIndex)
+        } else {
+            renderRowsWindow()
+        }
+    }
+
+    private fun renderRowsWindow(preferredIndex: Int? = null) {
         val table = renderTableRef ?: return
-        if (current !== table || renderedRowsCount >= rowsPendingRender.size) return
-        val end = minOf(
-            rowsPendingRender.size,
-            renderedRowsCount + ROWS_PER_RENDER_BATCH,
-            untilIndex + 1,
+        if (current !== table || topRowsSpacer == null || bottomRowsSpacer == null) return
+        val count = rowsPendingRender.size
+        val rowHeight = rowHeightPx().coerceAtLeast(1)
+        val contentTop = tableHorizontal.top + tableContainer.top + tableContainer.paddingTop + headerHeightPx()
+        val anchorIndex = preferredIndex ?: (
+            (tableScroll.scrollY - contentTop).coerceAtLeast(0) / rowHeight
         )
-        if (end <= renderedRowsCount) return
-        for (visibleRow in renderedRowsCount until end) {
+        val visibleStart = (anchorIndex - 12).coerceAtLeast(0)
+        val start = minOf(visibleStart, (count - ROWS_PER_RENDER_BATCH).coerceAtLeast(0))
+        val end = minOf(count, start + ROWS_PER_RENDER_BATCH)
+        if (start == renderedStartIndex && end - start == renderedRowsCount) return
+
+        val topParams = topRowsSpacer?.layoutParams as? LinearLayout.LayoutParams
+            ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0)
+        topParams.height = start * rowHeight
+        topRowsSpacer?.layoutParams = topParams
+
+        val bottomParams = bottomRowsSpacer?.layoutParams as? LinearLayout.LayoutParams
+            ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0)
+        bottomParams.height = (count - end) * rowHeight
+        bottomRowsSpacer?.layoutParams = bottomParams
+
+        if (tableContainer.childCount > 3) {
+            tableContainer.removeViews(2, tableContainer.childCount - 3)
+        }
+        renderedStartIndex = start
+        renderedRowsCount = 0
+
+        for (visibleRow in start until end) {
             val rowIndex = rowsPendingRender[visibleRow]
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -3000,28 +3053,19 @@ class MainActivity : Activity() {
                 }
                 row.addView(view)
             }
-            tableContainer.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            tableContainer.addView(row, tableContainer.childCount - 1, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, rowHeight,
             ))
-        }
-        renderedRowsCount = end
-
-        // Si el contenido aún no llena el área visible (o el margen de precarga),
-        // seguir añadiendo bloques. Esto evita que la carga se quede detenida
-        // cuando un único evento de scroll no vuelve a dispararse.
-        tableScroll.post {
-            if (current !== table || renderedRowsCount >= rowsPendingRender.size) return@post
-            val content = tableScroll.getChildAt(0) ?: return@post
-            if (tableScroll.scrollY + tableScroll.height >= content.height - dp(900)) {
-                appendNextRows()
-            }
+            renderedRowsCount++
         }
     }
 
     private fun ensureRowRendered(visibleIndex: Int) {
-        while (renderedRowsCount <= visibleIndex && renderedRowsCount < rowsPendingRender.size) {
-            appendNextRows(visibleIndex)
-        }
+        if (visibleIndex !in rowsPendingRender.indices) return
+        if (renderedRowAt(visibleIndex) != null) return
+        val target = (rowTopPx(visibleIndex) - tableScroll.height / 2).coerceAtLeast(0)
+        tableScroll.scrollTo(0, target)
+        renderRowsWindow(visibleIndex)
     }
 
     private fun cellView(
