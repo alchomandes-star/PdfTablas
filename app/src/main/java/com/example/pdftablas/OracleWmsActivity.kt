@@ -1092,6 +1092,14 @@ class OracleWmsView(
 
     private data class PendingLpnInfoRequest(
         val lpn: String,
+        val callbacks: MutableList<(LpnInfo?, String?) -> Unit> = mutableListOf()
+    )
+
+    private val pendingLpnInfoRequests = mutableListOf<PendingLpnInfoRequest>()
+    private var activeLpnInfoRequest: PendingLpnInfoRequest? = null
+
+    private data class PendingLpnInfoRequest(
+        val lpn: String,
         val onResult: (LpnInfo?, String?) -> Unit
     )
 
@@ -1106,7 +1114,61 @@ class OracleWmsView(
         lpn: String,
         onResult: (LpnInfo?, String?) -> Unit
     ) {
-        requestLpnInfoNow(lpn, onResult)
+        requestLpnInfo(lpn, force = false, onResult = onResult)
+    }
+
+    fun requestLpnInfo(
+        lpn: String,
+        force: Boolean,
+        onResult: (LpnInfo?, String?) -> Unit
+    ) {
+        val requested = normalizeLpn(lpn)
+        if (requested == null) {
+            onResult(null, "No hay un LPN para consultar.")
+            return
+        }
+
+        // Una consulta normal se suma a la petición activa o pendiente del mismo LPN.
+        // Una actualización forzada siempre se coloca como una nueva consulta.
+        if (!force) {
+            activeLpnInfoRequest
+                ?.takeIf { it.lpn == requested }
+                ?.let {
+                    it.callbacks += onResult
+                    return
+                }
+            pendingLpnInfoRequests
+                .firstOrNull { it.lpn == requested }
+                ?.let {
+                    it.callbacks += onResult
+                    return
+                }
+        }
+
+        pendingLpnInfoRequests += PendingLpnInfoRequest(
+            lpn = requested,
+            callbacks = mutableListOf(onResult)
+        )
+        startNextLpnInfoRequest()
+    }
+
+    private fun startNextLpnInfoRequest() {
+        if (activeLpnInfoRequest != null || pendingLpnInfoRequests.isEmpty()) return
+
+        val request = pendingLpnInfoRequests.removeAt(0)
+        activeLpnInfoRequest = request
+
+        requestLpnInfoNow(request.lpn) { info, error ->
+            request.callbacks.toList().forEach { callback -> callback(info, error) }
+
+            val finished = error != null ||
+                (info != null && !info.mainLoading && !info.dropLoading)
+
+            if (finished && activeLpnInfoRequest === request) {
+                activeLpnInfoRequest = null
+                handler.post { startNextLpnInfoRequest() }
+            }
+        }
     }
     private fun requestLpnInfoNow(lpn: String, onResult: (LpnInfo?, String?) -> Unit) {
         val requested = normalizeLpn(lpn)
