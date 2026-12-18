@@ -3028,7 +3028,8 @@ class MainActivity : Activity() {
         for (column in widths.indices) {
             val sortedSuffix = if (column == table.sortedColumn) " ▲" else ""
             var requiredPixels = headerPaint.measureText(displayHeader(table, table.headers[column]) + sortedSuffix)
-            for (row in table.rows) {
+            // Medir una muestra acotada evita recorrer millones de textos en cada render.
+            for (row in table.rows.take(300)) {
                 val value = row.getOrElse(column) { "" }
                 val textWidth = if (table.headers[column] == "Descripcion") {
                     minimumTwoLineWidth(value, bodyPaint)
