@@ -2377,7 +2377,7 @@ class MainActivity : Activity() {
         val order = sortedRows
         val hasRowFilters = (onlyMatches && query.isNotBlank()) ||
             onlyMarked || onlyUnmarked || cartonBoxFilters.isNotEmpty() || onlyShortages
-        if (!hasRowFilters) return if (order.isEmpty()) table.rows.indices else order
+        if (!hasRowFilters) return if (order.isEmpty()) table.rows.indices.toList() else order
 
         val matchRows = if (onlyMatches && query.isNotBlank()) {
             matches.asSequence().map { it.row }.toHashSet()
@@ -2865,7 +2865,7 @@ class MainActivity : Activity() {
                 )
                 direction * comparison
             }
-        } else table.rows.indices
+        } else table.rows.indices.toList()
 
         val activeMatch = matches.getOrNull(matchIndex)
         val rowOrder = IntArray(table.rows.size) { Int.MAX_VALUE }
