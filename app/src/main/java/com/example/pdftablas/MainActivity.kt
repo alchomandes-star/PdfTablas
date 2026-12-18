@@ -595,10 +595,8 @@ class MainActivity : Activity() {
                 })
             }
             row.setOnClickListener {
-                changeTheme(option)
-                // El diálogo se cierra antes de reconstruir la interfaz.
-                (it.parent as? View)?.let { _ -> }
                 themeDialog?.dismiss()
+                changeTheme(option)
             }
             content.addView(row, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
