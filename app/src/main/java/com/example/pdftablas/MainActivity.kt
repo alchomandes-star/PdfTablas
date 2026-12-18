@@ -2295,23 +2295,27 @@ class MainActivity : Activity() {
             searchColumns?.contains(table.headers[column]) ?: true
         }
         val found = mutableListOf<CellRef>()
-        for ((rowIndex, row) in table.normalizedRows.withIndex()) {
-            val rowMatches = terms.all { term ->
-                columns.any { column -> row.getOrNull(column)?.contains(term) == true }
-            }
-            if (terms.isNotEmpty() && rowMatches) {
+        // Recorrer en el orden visible evita construir un mapa de posiciones y
+        // ordenar después todas las celdas coincidentes.
+        val orderedRows = if (sortedColumn >= 0 && sortedRows.isNotEmpty()) {
+            sortedRows
+        } else {
+            table.rows.indices
+        }
+        if (terms.isNotEmpty()) {
+            for (rowIndex in orderedRows) {
+                val row = table.normalizedRows.getOrNull(rowIndex) ?: continue
+                val rowMatches = terms.all { term ->
+                    columns.any { column -> row.getOrNull(column)?.contains(term) == true }
+                }
+                if (!rowMatches) continue
                 for (column in columns) {
                     val value = row.getOrNull(column) ?: continue
-                    if (terms.any(value::contains)) found += CellRef(rowIndex, column)
+                    if (terms.any(value::contains)) found.add(CellRef(rowIndex, column))
                 }
             }
         }
-        val rowOrder = IntArray(table.rows.size) { Int.MAX_VALUE }
-        val order = if (sortedColumn >= 0) sortedRows else table.rows.indices
-        order.forEachIndexed { position, row -> rowOrder[row] = position }
-        matches = found.sortedWith(
-            compareBy<CellRef> { rowOrder.getOrElse(it.row) { Int.MAX_VALUE } }.thenBy { it.column },
-        )
+        matches = found
         matchIndex = matchIndex.coerceIn(0, max(0, matches.lastIndex))
         evaluatedQuery = query
     }
