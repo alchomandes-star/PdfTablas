@@ -271,6 +271,16 @@ class MainActivity : Activity() {
     private val cartonBoxFilters = mutableSetOf<CartonBoxBand>()
     private val cartonBoxFilterButtons = mutableMapOf<CartonBoxBand, Button>()
     private var sortedRows: List<Int> = emptyList()
+    private var rowsPendingRender: List<Int> = emptyList()
+    private var renderedRowsCount = 0
+    private var renderColumnWidths = intArrayOf()
+    private var renderSearchTerms: List<String> = emptyList()
+    private var renderMatchingCells: Set<CellRef> = emptySet()
+    private var renderRestrictColumns = false
+    private var renderFirstFocusedColumn = -1
+    private var renderLastFocusedColumn = -1
+    private var renderTableRef: PdfTable? = null
+    private val ROWS_PER_RENDER_BATCH = 120
     private var sortedColumn: Int
         get() = current?.sortedColumn ?: -1
         set(value) { current?.sortedColumn = value }
@@ -1038,6 +1048,12 @@ class MainActivity : Activity() {
         tableScroll = TwoAxisScrollView(this, tableHorizontal).apply {
             isFillViewport = true
             addView(tableHorizontal)
+        }
+        tableScroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            val content = tableScroll.getChildAt(0)
+            if (content != null && scrollY + tableScroll.height >= content.height - dp(900)) {
+                appendNextRows()
+            }
         }
         tableContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2321,8 +2337,9 @@ class MainActivity : Activity() {
     private fun revealCurrentMatch(center: Boolean = false) {
         val table = current ?: return
         val cell = matches.getOrNull(matchIndex) ?: return
-        val visibleIndex = visibleRows().indexOf(cell.row)
+        val visibleIndex = rowsPendingRender.indexOf(cell.row)
         if (visibleIndex < 0) return
+        ensureRowRendered(visibleIndex)
         val row = tableContainer.getChildAt(visibleIndex + 1) as? ViewGroup ?: return
         val matchedCell = row.getChildAt(cell.column) ?: return
         tableScroll.post {
@@ -2809,61 +2826,6 @@ class MainActivity : Activity() {
         refreshFilterIndicator()
         val table = current ?: run {
             tableContainer.removeAllViews()
-            if (::matchCounter.isInitialized) matchCounter.text = "0/0"
-            setTableStatus("Abre un archivo para empezar.")
-            return
-        }
-        sortedRows = if (sortedColumn >= 0) {
-            val direction = if (sortDescending) -1 else 1
-            val descriptionColumn = table.headers.indexOfFirst {
-                it.equals("Descripcion", ignoreCase = true)
-            }
-            val descriptionSortValues = if (sortedColumn == descriptionColumn) {
-                table.rows.map { row -> normalize(row[sortedColumn].trim()) }
-            } else {
-                null
-            }
-            table.rows.indices.sortedWith { a, b ->
-                val comparison = descriptionSortValues?.let { values ->
-                    values[a].compareTo(values[b])
-                } ?: compareCells(table.rows[a][sortedColumn], table.rows[b][sortedColumn])
-                direction * comparison
-            }
-        } else table.rows.indices.toList()
-        val activeMatch = matches.getOrNull(matchIndex)
-        val rowOrder = sortedRows.withIndex().associate { it.value to it.index }
-        matches = matches.sortedWith(
-            compareBy<CellRef> { rowOrder[it.row] ?: Int.MAX_VALUE }.thenBy { it.column },
-        )
-        val activeMatchIndex = activeMatch?.let { matches.indexOf(it) } ?: -1
-        matchIndex = if (activeMatchIndex >= 0) {
-            activeMatchIndex
-        } else {
-            matchIndex.coerceIn(0, max(0, matches.lastIndex))
-        }
-
-        val columnWidths = tableColumnWidths(table)
-        val firstFocusedColumn = focusedFirstColumn(table)
-        val lastFocusedColumn = focusedLastColumn(table)
-        val restrictColumns = isTablet && table.columnsFixed &&
-                firstFocusedColumn >= 0 && lastFocusedColumn >= firstFocusedColumn
-        if (restrictColumns && tableHorizontal.width > 0) {
-            val focusedWidth = (firstFocusedColumn..lastFocusedColumn).sumOf { columnWidths[it] }
-            val availableDp = (tableHorizontal.width - dp(12)) /
-                    resources.displayMetrics.density / zoom
-            val extraWidth = (availableDp.toInt() - focusedWidth - (lastFocusedColumn - firstFocusedColumn + 1))
-                .coerceAtLeast(0)
-            if (focusedWidth > 0 && extraWidth > 0) {
-                var distributed = 0
-                for (column in firstFocusedColumn..lastFocusedColumn) {
-                    val addition = if (column == lastFocusedColumn) extraWidth - distributed
-                    else (extraWidth.toLong() * columnWidths[column] / focusedWidth).toInt()
-                    columnWidths[column] += addition
-                    distributed += addition
-                }
-            }
-        }
-        tableContainer.removeAllViews()
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = false
@@ -2891,10 +2853,37 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ))
 
-        val searchTerms = words(query)
-        val matchingCells = matches.toHashSet()
-        val rowsToShow = visibleRows()
-        rowsToShow.forEachIndexed { visibleRow, rowIndex ->
+        rowsPendingRender = visibleRows()
+        renderedRowsCount = 0
+        renderColumnWidths = columnWidths
+        renderSearchTerms = words(query)
+        renderMatchingCells = matches.toHashSet()
+        renderRestrictColumns = restrictColumns
+        renderFirstFocusedColumn = firstFocusedColumn
+        renderLastFocusedColumn = lastFocusedColumn
+        renderTableRef = table
+        appendNextRows()
+        refreshMatchCounter()
+        refreshBoxColorFilterButtons()
+        setTableStatus("Total de filas: ${table.rows.size}" + (table.parseWarning?.let { " - $it" } ?: ""))
+    }
+
+
+    /**
+     * Dibuja solo un bloque de filas. Las siguientes se crean al acercarse
+     * al final del ScrollView, evitando miles de Views simultáneas.
+     */
+    private fun appendNextRows(untilIndex: Int = Int.MAX_VALUE) {
+        val table = renderTableRef ?: return
+        if (current !== table || renderedRowsCount >= rowsPendingRender.size) return
+        val end = minOf(
+            rowsPendingRender.size,
+            renderedRowsCount + ROWS_PER_RENDER_BATCH,
+            untilIndex + 1,
+        )
+        if (end <= renderedRowsCount) return
+        for (visibleRow in renderedRowsCount until end) {
+            val rowIndex = rowsPendingRender[visibleRow]
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 isBaselineAligned = false
@@ -2910,11 +2899,13 @@ class MainActivity : Activity() {
                     else -> themeSurfaceColor
                 }
                 val view = cellView(
-                    value, fill, themeBorderColor, false, column, columnWidths, isPainted,
-                    if (ref in matchingCells) searchTerms else emptyList(),
+                    value, fill, themeBorderColor, false, column, renderColumnWidths, isPainted,
+                    if (ref in renderMatchingCells) renderSearchTerms else emptyList(),
                     ref == matches.getOrNull(matchIndex),
                 )
-                if (restrictColumns && column !in firstFocusedColumn..lastFocusedColumn) view.visibility = View.GONE
+                if (renderRestrictColumns && column !in renderFirstFocusedColumn..renderLastFocusedColumn) {
+                    view.visibility = View.GONE
+                }
                 val isBoxColumn = table.headers.getOrNull(column)
                     ?.equals("Nro Cajas", ignoreCase = true) == true
                 val isShortagesColumn = table.headers.getOrNull(column) == "Faltantes"
@@ -2936,9 +2927,13 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ))
         }
-        refreshMatchCounter()
-        refreshBoxColorFilterButtons()
-        setTableStatus("Total de filas: ${table.rows.size}" + (table.parseWarning?.let { " - $it" } ?: ""))
+        renderedRowsCount = end
+    }
+
+    private fun ensureRowRendered(visibleIndex: Int) {
+        while (renderedRowsCount <= visibleIndex && renderedRowsCount < rowsPendingRender.size) {
+            appendNextRows(visibleIndex)
+        }
     }
 
     private fun cellView(
