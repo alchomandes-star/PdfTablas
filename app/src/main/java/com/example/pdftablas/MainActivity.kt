@@ -2991,6 +2991,17 @@ class MainActivity : Activity() {
             ))
         }
         renderedRowsCount = end
+
+        // Si el contenido aún no llena el área visible (o el margen de precarga),
+        // seguir añadiendo bloques. Esto evita que la carga se quede detenida
+        // cuando un único evento de scroll no vuelve a dispararse.
+        tableScroll.post {
+            if (current !== table || renderedRowsCount >= rowsPendingRender.size) return@post
+            val content = tableScroll.getChildAt(0) ?: return@post
+            if (tableScroll.scrollY + tableScroll.height >= content.height - dp(900)) {
+                appendNextRows()
+            }
+        }
     }
 
     private fun ensureRowRendered(visibleIndex: Int) {
