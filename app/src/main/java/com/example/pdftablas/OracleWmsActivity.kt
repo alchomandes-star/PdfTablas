@@ -1094,7 +1094,6 @@ class OracleWmsView(
      * Consulta a Oracle (sin abrir Cartones) el Nro Pallet, el Destino y la Ubic Actual del LPN.
      * Llama a [onResult] con los datos, o con un mensaje de error.
      */
-    f
     fun requestLpnInfo(lpn: String, onResult: (LpnInfo?, String?) -> Unit) {
         val requested = normalizeLpn(lpn)
         if (requested == null) {
@@ -1107,7 +1106,7 @@ class OracleWmsView(
             .replace(LPN_PLACEHOLDER, jsQuote(requested))
             .replace("__FLOW_ID__", id.toString())
 
-        val maxAttempts = 90
+        val maxAttempts = 180
         var attempts = 0
 
         val poll = object : Runnable {
