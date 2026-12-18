@@ -239,7 +239,7 @@ class MainActivity : Activity() {
     internal val themeSurfaceColor: Int get() = themed(Color.WHITE, Color.rgb(36, 44, 55))
     internal val themeBorderColor: Int get() = themed(BORDER, Color.rgb(70, 81, 96))
     private val tables = mutableListOf<PdfTable>()
-    private val lpnInfoCache = mutableMapOf<String, LpnInfo>()
+    private val lpnInfoCache = mutableMapOf<String, OracleWmsView.LpnInfo>()
     private var selectedIndex = -1
     private var query = ""
     private var onlyMatches = false
@@ -2666,7 +2666,7 @@ class MainActivity : Activity() {
             .setNeutralButton("↻ Actualizar", null)
             .show()
 
-        fun renderInfo(info: LpnInfo) {
+        fun renderInfo(info: OracleWmsView.LpnInfo) {
             fun field(value: String, loading: Boolean): String {
                 return if (loading) "Cargando..." else value.ifBlank { "—" }
             }
