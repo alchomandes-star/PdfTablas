@@ -2766,21 +2766,46 @@ class MainActivity : Activity() {
                 valueRow.addView(valueView, LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
                 ))
-                valueRow.addView(TextView(this).apply {
-                    text = "Copiar"
-                    textSize = 13f
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setTextColor(themeIconColor)
-                    gravity = android.view.Gravity.CENTER
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
-                    isClickable = true
-                    isFocusable = true
+                valueRow.addView(ImageButton(this).apply {
+                    setImageDrawable(object : android.graphics.drawable.Drawable() {
+                        private val paint = android.graphics.Paint(
+                            android.graphics.Paint.ANTI_ALIAS_FLAG
+                        ).apply {
+                            color = themeIconColor
+                            style = android.graphics.Paint.Style.STROKE
+                            strokeWidth = 2.1f
+                            strokeCap = android.graphics.Paint.Cap.ROUND
+                            strokeJoin = android.graphics.Paint.Join.ROUND
+                        }
+
+                        override fun draw(canvas: android.graphics.Canvas) {
+                            val bounds = bounds
+                            val save = canvas.save()
+                            canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+                            canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
+                            canvas.drawRoundRect(3.5f, 7f, 17f, 22f, 1.7f, 1.7f, paint)
+                            canvas.drawRoundRect(7.5f, 2f, 21f, 17f, 1.7f, 1.7f, paint)
+                            canvas.restoreToCount(save)
+                        }
+
+                        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+                        override fun setColorFilter(filter: android.graphics.ColorFilter?) {
+                            paint.colorFilter = filter
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+                    })
+                    setBackgroundColor(Color.TRANSPARENT)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
                     contentDescription = "Copiar $label"
+                    isFocusable = true
                     setOnClickListener {
                         val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
                         Toast.makeText(this@MainActivity, "$label copiado.", Toast.LENGTH_SHORT).show()
                     }
+                    layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
                 })
                 card.addView(valueRow)
                 content.addView(card, LinearLayout.LayoutParams(
