@@ -2915,9 +2915,9 @@ class MainActivity : Activity() {
         val closingSelected = index == selectedIndex
         if (closingSelected) saveCurrentScrollPosition()
 
-        tables[index].cartonNumber?.let {
-            lpnInfoCache.remove(it)
-        }
+        // Conservamos la caché del LPN aunque se cierre esta pestaña.
+        // Si el usuario vuelve a abrir otro archivo con el mismo LPN,
+        // reutilizamos los datos ya consultados en Oracle en lugar de repetir la consulta.
 
         tables.removeAt(index)
         selectedIndex = when {
