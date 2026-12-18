@@ -3319,6 +3319,27 @@ class MainActivity : Activity() {
             CartonBoxBand.RED -> Color.rgb(198, 40, 40)
         }
 
+    /**
+     * Actualiza únicamente la celda afectada por la selección de suma.
+     * Evita reconstruir hasta 120 filas cada vez que el usuario toca una celda.
+     */
+    private fun refreshSumCellAppearance(ref: CellRef) {
+        val visibleIndex = rowsPendingRender.indexOf(ref.row)
+        if (visibleIndex < 0) return
+        val row = renderedRowAt(visibleIndex) ?: return
+        val cell = row.getChildAt(ref.column) ?: return
+        val table = current ?: return
+        val isSelected = ref in sumCells
+        val isPainted = ref in table.painted
+        val fill = when {
+            isSelected -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
+            isPainted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
+            visibleIndex % 2 == 1 -> themed(Color.rgb(247, 249, 252), Color.rgb(42, 51, 63))
+            else -> themeSurfaceColor
+        }
+        cell.background = background(fill, themeBorderColor, 0)
+    }
+
     private fun startSumSelection(ref: CellRef) {
         val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
         if (BoxQuantity.parse(value) == null) {
@@ -3331,7 +3352,7 @@ class MainActivity : Activity() {
         sounds.play(AppSounds.Sound.SUM)
         sumSelectionActive = true
         updateSumButtons()
-        renderTable()
+        refreshSumCellAppearance(ref)
         Toast.makeText(this, "Toca otras celdas y pulsa + para ver la suma.", Toast.LENGTH_SHORT).show()
     }
 
@@ -3348,7 +3369,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
             return
         }
-        renderTable()
+        refreshSumCellAppearance(ref)
     }
 
     private fun handleSumButton() {
@@ -3377,10 +3398,13 @@ class MainActivity : Activity() {
     }
 
     private fun clearSumSelection(render: Boolean = true) {
+        val previouslySelected = sumCells.toList()
         sumCells.clear()
         sumSelectionActive = false
         updateSumButtons()
-        if (render) renderTable()
+        if (render) {
+            previouslySelected.forEach(::refreshSumCellAppearance)
+        }
     }
 
     private fun updateSumButtons() {
