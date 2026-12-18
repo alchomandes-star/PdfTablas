@@ -246,27 +246,20 @@ class MainActivity : Activity() {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-            .filter { it !in lpnInfoCache }
+            .filter { lpn ->
+                val cached = lpnInfoCache[lpn]
+                cached == null || cached.mainLoading || cached.dropLoading
+            }
 
-        fun consultarSiguiente(index: Int) {
-            if (index >= pendientes.size) return
-
-            val lpn = pendientes[index]
-
-            oracle().requestLpnInfo(lpn) { info, error ->
+        pendientes.forEach { lpn ->
+            oracle().requestLpnInfo(lpn) { info, _ ->
                 if (info != null) {
+                    // Guardar también los resultados parciales para que la ventana
+                    // pueda mostrar lo que Oracle ya encontró mientras sigue cargando.
                     lpnInfoCache[lpn] = info
-
-                    if (!info.mainLoading && !info.dropLoading) {
-                        consultarSiguiente(index + 1)
-                    }
-                } else if (error != null) {
-                    consultarSiguiente(index + 1)
                 }
             }
         }
-
-        consultarSiguiente(0)
     }
     private var query = ""
     private var onlyMatches = false
@@ -2726,16 +2719,17 @@ class MainActivity : Activity() {
         }
 
         fun consultar(forzar: Boolean = false) {
-            if (!forzar) {
-                lpnInfoCache[lpn]?.let {
-                    renderInfo(it)
-                    return
-                }
+            val cached = lpnInfoCache[lpn]
+            if (!forzar && cached != null) {
+                renderInfo(cached)
+                if (!cached.mainLoading && !cached.dropLoading) return
+            } else {
+                body.text = "Consultando $lpn en Oracle..."
             }
 
-            body.text = "Consultando $lpn en Oracle..."
-
-            oracle().requestLpnInfo(lpn) { info, error ->
+            // Si la precarga ya está consultando este LPN, esta llamada se suscribe
+            // a esa misma consulta. El botón Actualizar solicita una nueva consulta.
+            oracle().requestLpnInfo(lpn, force = forzar) { info, error ->
                 if (info == null) {
                     if (dialog.isShowing) {
                         sounds.play(AppSounds.Sound.ERROR)
@@ -2744,10 +2738,7 @@ class MainActivity : Activity() {
                     return@requestLpnInfo
                 }
 
-                if (!info.mainLoading && !info.dropLoading) {
-                    lpnInfoCache[lpn] = info
-                }
-
+                lpnInfoCache[lpn] = info
                 if (dialog.isShowing) renderInfo(info)
             }
         }
