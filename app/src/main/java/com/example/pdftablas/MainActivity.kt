@@ -1049,6 +1049,7 @@ class MainActivity : Activity() {
         options.addView(onlyMarkedCheck)
         options.addView(compactButton("Deshacer") { undo() })
         options.addView(compactButton("Borrar") { chooseWhatToClear() })
+        options.addView(compactButton("Valorizado") { showLpnValuation() })
         options.addView(boxColorFilterButton(CartonBoxBand.GREEN))
         options.addView(boxColorFilterButton(CartonBoxBand.YELLOW))
         options.addView(boxColorFilterButton(CartonBoxBand.RED))
@@ -3722,6 +3723,124 @@ class MainActivity : Activity() {
             }
         }
         Toast.makeText(this, "No hay marcas recientes que deshacer.", Toast.LENGTH_SHORT).show()
+    }
+
+    // ------------------------------------------------------ Valorizado del LPN
+
+    /** Costos unitarios ya consultados en Oracle (código -> unit_cost), válidos mientras la app siga abierta. */
+    private val itemCostCache = HashMap<String, String>()
+
+    private fun showLpnValuation() {
+        val table = current ?: run {
+            Toast.makeText(this, "Abre una tabla primero.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (table.headers.indexOf(LpnValuator.CODE_HEADER) < 0 ||
+            table.headers.indexOf(LpnValuator.UNITS_HEADER) < 0
+        ) {
+            Toast.makeText(
+                this, "Esta tabla no tiene las columnas Codigo y Nro Unids.", Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        val codes = LpnValuator.uniqueCodes(table)
+        if (codes.isEmpty()) {
+            Toast.makeText(this, "La tabla no tiene códigos.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pending = codes.filter { it !in itemCostCache }
+        if (pending.isEmpty()) {
+            showValuationResult(table, truncated = false)
+            return
+        }
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Valorizado del LPN")
+            .setMessage("Consultando 0 de ${pending.size} códigos...")
+            .setCancelable(false)
+            .setNegativeButton("Cancelar") { _, _ -> oracleView?.cancelItemCostFetch() }
+            .show()
+        oracle().fetchItemCosts(
+            pending,
+            onProgress = { done, total ->
+                progress.setMessage("Consultando $done de $total códigos...")
+            },
+            onDone = { result ->
+                progress.dismiss()
+                if (isFinishing) return@fetchItemCosts
+                when (result) {
+                    is OracleWmsView.ItemCostResult.Failure ->
+                        AlertDialog.Builder(this)
+                            .setTitle("No se pudo valorizar")
+                            .setMessage(result.message)
+                            .setPositiveButton("Cerrar", null)
+                            .show()
+                    is OracleWmsView.ItemCostResult.Success -> {
+                        itemCostCache.putAll(result.costs)
+                        showValuationResult(table, result.truncated)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun showValuationResult(table: PdfTable, truncated: Boolean) {
+        val result = LpnValuator.compute(table, itemCostCache)
+        fun preview(items: List<String>, max: Int = 8) =
+            items.take(max).joinToString(", ") + if (items.size > max) " y ${items.size - max} más" else ""
+
+        val details = StringBuilder()
+        details.append("${result.uniqueCodes} códigos · ${result.totalRows} filas")
+        details.append(" (${result.valuedRows} valorizadas)")
+        if (result.missingCodes.isNotEmpty()) {
+            details.append("\n\nSin resultado en Oracle (${result.missingCodes.size}): ")
+                .append(preview(result.missingCodes))
+        }
+        if (result.zeroCostCodes.isNotEmpty()) {
+            details.append("\n\nCosto vacío o en 0 (${result.zeroCostCodes.size}): ")
+                .append(preview(result.zeroCostCodes))
+        }
+        if (result.unreadableUnitRows.isNotEmpty()) {
+            details.append("\n\nNro Unids ilegible en las filas: ")
+                .append(preview(result.unreadableUnitRows.map { it.toString() }))
+        }
+        if (result.blankCodeRows.isNotEmpty()) {
+            details.append("\n\nFilas sin código: ")
+                .append(preview(result.blankCodeRows.map { it.toString() }))
+        }
+        if (truncated) {
+            details.append("\n\nOracle llegó al máximo de filas en una consulta; ")
+                .append("el resultado podría estar incompleto.")
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        content.addView(TextView(this).apply {
+            text = if (result.isPartial) "Total parcial" else "Total"
+            textSize = 12f
+        })
+        content.addView(TextView(this).apply {
+            text = LpnValuator.format(result.total)
+            textSize = 30f
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        content.addView(TextView(this).apply {
+            text = details.toString()
+            textSize = 13f
+            setPadding(0, dp(12), 0, 0)
+        })
+        val scroll = ScrollView(this).apply { addView(content) }
+        val lpn = table.cartonNumber ?: table.name
+        AlertDialog.Builder(this)
+            .setTitle("Valorizado · $lpn")
+            .setView(scroll)
+            .setPositiveButton("Cerrar", null)
+            .setNeutralButton("Reconsultar costos") { _, _ ->
+                LpnValuator.uniqueCodes(table).forEach { itemCostCache.remove(it) }
+                showLpnValuation()
+            }
+            .show()
     }
 
     private fun chooseWhatToClear() {

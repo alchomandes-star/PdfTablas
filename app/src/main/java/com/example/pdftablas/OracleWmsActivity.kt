@@ -24,6 +24,8 @@ import com.example.pdftablas.OracleScripts.CLICK_CSV_DOWNLOAD_SCRIPT_TEMPLATE
 import com.example.pdftablas.OracleScripts.SELECT_FIRST_RESULT_VALUE_SCRIPT_TEMPLATE
 import com.example.pdftablas.OracleScripts.DOWNLOAD_WINDOW_BRIDGE_SCRIPT
 import com.example.pdftablas.OracleScripts.CLICK_PACKING_LIST_SCRIPT
+import com.example.pdftablas.OracleScripts.ITEM_COSTS_START_SCRIPT_TEMPLATE
+import com.example.pdftablas.OracleScripts.ITEM_COSTS_POLL_SCRIPT_TEMPLATE
 import android.annotation.TargetApi
 import android.app.DownloadManager
 import android.content.Context
@@ -34,6 +36,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -62,6 +65,7 @@ import android.widget.TextView
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -205,6 +209,127 @@ class OracleWmsView(
     /** Quita espacios y comas finales. Devuelve null si queda vacío. */
     private fun normalizeLpn(value: String?): String? =
         value?.trim()?.trimEnd(',')?.trim()?.takeIf(String::isNotEmpty)
+
+    // ------------------------------------------------ Costos de productos
+
+    sealed class ItemCostResult {
+        /** [costs]: código -> unit_cost tal como lo devolvió Oracle (coincidencia exacta de código). */
+        data class Success(val costs: Map<String, String>, val truncated: Boolean) : ItemCostResult()
+        data class Failure(val message: String) : ItemCostResult()
+    }
+
+    private class CostFetch(
+        val id: Int,
+        val batches: List<List<String>>,
+        val onProgress: (done: Int, total: Int) -> Unit,
+        val onDone: (ItemCostResult) -> Unit,
+    ) {
+        val total = batches.sumOf { it.size }
+        val costs = HashMap<String, String>()
+        var truncated = false
+    }
+
+    private var costFetchId = 0
+
+    fun cancelItemCostFetch() {
+        costFetchId++
+    }
+
+    /**
+     * Consulta search_items en Oracle por grupos de [COST_BATCH_SIZE] códigos, uno tras otro.
+     * No usa la automatización de LPN: solo necesita la sesión de Oracle abierta en el WebView.
+     */
+    fun fetchItemCosts(
+        codes: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onDone: (ItemCostResult) -> Unit,
+    ) {
+        if (isBusy) {
+            onDone(ItemCostResult.Failure("Hay una búsqueda de LPN en curso. Espera a que termine."))
+            return
+        }
+        if (codes.isEmpty()) {
+            onDone(ItemCostResult.Success(emptyMap(), false))
+            return
+        }
+        val fetch = CostFetch(++costFetchId, codes.chunked(COST_BATCH_SIZE), onProgress, onDone)
+        startCostBatch(fetch, 0)
+    }
+
+    private fun failCostFetch(fetch: CostFetch, message: String) {
+        if (fetch.id != costFetchId) return
+        costFetchId++
+        fetch.onDone(ItemCostResult.Failure(message))
+    }
+
+    private fun startCostBatch(fetch: CostFetch, index: Int) {
+        if (fetch.id != costFetchId) return
+        if (index >= fetch.batches.size) {
+            costFetchId++
+            fetch.onDone(ItemCostResult.Success(fetch.costs, fetch.truncated))
+            return
+        }
+        fetch.onProgress(fetch.batches.take(index).sumOf { it.size }, fetch.total)
+        val request = "c${fetch.id}_$index"
+        val script = ITEM_COSTS_START_SCRIPT_TEMPLATE
+            .replace(COST_CODES_PLACEHOLDER, JSONArray(fetch.batches[index]).toString())
+            .replace(COST_REQUEST_PLACEHOLDER, jsQuote(request))
+        webView.evaluateJavascript(script) { raw ->
+            if (fetch.id != costFetchId) return@evaluateJavascript
+            when (decodeJs(raw)) {
+                "started" -> pollCostBatch(fetch, index, request, SystemClock.uptimeMillis())
+                "not-ready" -> failCostFetch(
+                    fetch, "Oracle no está listo: abre Oracle WMS e inicia sesión."
+                )
+                else -> failCostFetch(fetch, "No pude consultar Oracle.")
+            }
+        }
+    }
+
+    private fun pollCostBatch(fetch: CostFetch, index: Int, request: String, startedAt: Long) {
+        handler.postDelayed({
+            if (fetch.id != costFetchId) return@postDelayed
+            val script = ITEM_COSTS_POLL_SCRIPT_TEMPLATE.replace(COST_REQUEST_PLACEHOLDER, jsQuote(request))
+            webView.evaluateJavascript(script) { raw ->
+                if (fetch.id != costFetchId) return@evaluateJavascript
+                val json = try {
+                    decodeJs(raw)?.let { JSONObject(it) }
+                } catch (error: JSONException) {
+                    null
+                }
+                if (json == null) {
+                    failCostFetch(fetch, "Respuesta no válida de Oracle.")
+                    return@evaluateJavascript
+                }
+                when (json.optString("state")) {
+                    "ok" -> {
+                        val wanted = fetch.batches[index].toSet()
+                        val rows = json.optJSONArray("rows")
+                        if (rows != null) {
+                            for (i in 0 until rows.length()) {
+                                val row = rows.optJSONObject(i) ?: continue
+                                val code = row.optString("code").trim()
+                                // Coincidencia exacta: Oracle podría devolver códigos que empiezan igual.
+                                if (code in wanted && code !in fetch.costs) {
+                                    fetch.costs[code] = row.optString("cost")
+                                }
+                            }
+                        }
+                        if (json.optBoolean("truncated")) fetch.truncated = true
+                        startCostBatch(fetch, index + 1)
+                    }
+                    "error" -> failCostFetch(fetch, json.optString("message", "Oracle devolvió un error."))
+                    "pending" ->
+                        if (SystemClock.uptimeMillis() - startedAt > COST_TIMEOUT_MS) {
+                            failCostFetch(fetch, "Oracle tardó demasiado en responder.")
+                        } else {
+                            pollCostBatch(fetch, index, request, startedAt)
+                        }
+                    else -> failCostFetch(fetch, "Respuesta no válida de Oracle.")
+                }
+            }
+        }, COST_POLL_MS)
+    }
 
     // ---------------------------------------------------------------- UI
 
@@ -1574,6 +1699,11 @@ class OracleWmsView(
         private const val CSV_URL_PLACEHOLDER = "__CSV_URL__"
         private const val IDLE_CHECK_INTERVAL_MS = 150L
         private const val MAX_IDLE_CHECKS = 130
+        private const val COST_CODES_PLACEHOLDER = "__CODES__"
+        private const val COST_REQUEST_PLACEHOLDER = "__REQ_ID__"
+        private const val COST_BATCH_SIZE = 50
+        private const val COST_POLL_MS = 250L
+        private const val COST_TIMEOUT_MS = 60_000L
         private const val DOWNLOAD_POLL_INTERVAL_MS = 500L
         private const val DOWNLOAD_START_TIMEOUT_MS = 90_000L
         private const val ORACLE_LOAD_RETRY_DELAY_MS = 5000L

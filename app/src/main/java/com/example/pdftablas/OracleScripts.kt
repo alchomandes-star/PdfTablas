@@ -801,4 +801,78 @@ return job.status;
           return 'clicked';
         })()
     """.trimIndent()
+
+    /** Lanza (sin esperar) la consulta search_items de un grupo de códigos y guarda el resultado en window. */
+    val ITEM_COSTS_START_SCRIPT_TEMPLATE = """
+        (() => {
+          const codes = __CODES__;
+          const reqId = __REQ_ID__;
+          const PAGE = 200;
+          const LGF = window.${'$'}LGF, ctx = LGF && LGF.userLoginContext;
+          const tokenField = document.querySelector('input[name="csrfmiddlewaretoken"]');
+          if (!ctx || !ctx.currFacility || !tokenField) return 'not-ready';
+          const fac = ctx.currFacility, comp = ctx.currCompany;
+          const seen = window.__wmsSession || {};
+          const unwrap = v => (v && typeof v === 'object' && '_value' in v) ? v._value : v;
+          const text = v => { const u = unwrap(v); return u == null ? '' : String(u).trim(); };
+          const p = new URLSearchParams();
+          p.append('service_name', 'cw_service.search_items');
+          p.append('curr_fac', JSON.stringify({ id: fac.id, code: fac.code, facility_type_id: fac.facility_type_id }));
+          p.append('curr_comp', JSON.stringify({ id: comp.id, code: comp.code }));
+          p.append('curr_lang', seen.lang || 'es_CL');
+          p.append('curr_group', seen.group || '1.SORTER_SOPORTE');
+          p.append('parm_map', JSON.stringify({ code: codes.join(',') + ',' }));
+          ['code', 'item_alternate_code', 'description', 'barcode', 'unit_cost', 'itemmetrics__std_case_qty']
+            .forEach(f => p.append('fields_to_include', f));
+          p.append('records_per_page', String(PAGE)); p.append('requested_page_num', '1');
+          p.append('service_args', '[]'); p.append('service_kwargs', JSON.stringify({ return_values_map: true }));
+          p.append('fieldstoIncludeLiteralsMap', '{}');
+          p.append('module_name', 'ItemView'); p.append('screen_name', 'Productos'); p.append('expose_request', 'false');
+          window.__lpnCosts = window.__lpnCosts || {};
+          window.__lpnCosts[reqId] = { state: 'pending' };
+          const done = value => { window.__lpnCosts[reqId] = value; };
+          const x = new XMLHttpRequest();
+          x.open('POST', LGF.BASE_URL + 'service_gateway/?request.preventCache=' + Date.now(), true);
+          x.timeout = 60000;
+          x.setRequestHeader('X-CSRFToken', tokenField.value);
+          x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+          x.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+          x.onload = () => {
+            try {
+              const r = JSON.parse(x.responseText);
+              if (r && r.success === false) {
+                done({ state: 'error', message: String(r.message || 'Oracle rechazó la consulta.') });
+                return;
+              }
+              const rows = (r && r.result_set) || [];
+              done({
+                state: 'ok',
+                truncated: rows.length >= PAGE,
+                rows: rows.map(row => ({ code: text(row.code), cost: text(row.unit_cost) }))
+              });
+            } catch (e) {
+              done({ state: 'error', message: 'Respuesta de Oracle no válida.' });
+            }
+          };
+          x.ontimeout = () => done({ state: 'error', message: 'Oracle no respondió a tiempo.' });
+          x.onerror = () => done({ state: 'error', message: 'Error de red al consultar Oracle.' });
+          x.send(p.toString());
+          return 'started';
+        })()
+    """.trimIndent()
+
+    val ITEM_COSTS_POLL_SCRIPT_TEMPLATE = """
+        (() => {
+          const reqId = __REQ_ID__;
+          const value = (window.__lpnCosts || {})[reqId];
+          if (!value) {
+            return JSON.stringify({
+              state: 'error',
+              message: 'Oracle perdió la consulta (¿se recargó la página?).'
+            });
+          }
+          if (value.state !== 'pending') delete window.__lpnCosts[reqId];
+          return JSON.stringify(value);
+        })()
+    """.trimIndent()
 }
