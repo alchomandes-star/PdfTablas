@@ -2906,6 +2906,34 @@ class MainActivity : Activity() {
         refreshCodeCellAppearance(ref)
     }
 
+    private fun copyCodeSelection() {
+        val table = current ?: return
+        if (codeCells.isEmpty()) return
+        val values = codeCells.sortedWith(compareBy<CellRef> { it.row }.thenBy { it.column })
+            .mapNotNull { ref -> table.rows.getOrNull(ref.row)?.getOrNull(ref.column)?.takeIf(String::isNotBlank) }
+        if (values.isEmpty()) {
+            Toast.makeText(this, "La selección no contiene valores para copiar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Códigos", values.joinToString(",")))
+        Toast.makeText(this, "${values.size} valores copiados.", Toast.LENGTH_SHORT).show()
+        clearCodeSelection()
+    }
+
+    private fun clearCodeSelection() {
+        val previouslySelected = codeCells.toList()
+        codeCells.clear()
+        updateCodeSelectionButtons()
+        previouslySelected.forEach(::refreshCodeCellAppearance)
+    }
+
+    private fun updateCodeSelectionButtons() {
+        val visible = codeCells.isNotEmpty()
+        if (::copyCodeButton.isInitialized) copyCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
+        if (::cancelCodeButton.isInitialized) cancelCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
     private fun showCellBarcode(columnName: String, rawValue: String) {
         val value = rawValue.trim()
         if (value.isEmpty() || !Code128.canEncode(value)) {
