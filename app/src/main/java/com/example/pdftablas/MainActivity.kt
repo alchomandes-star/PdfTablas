@@ -225,7 +225,12 @@ private class TwoAxisScrollView(
     }
 }
 
-private class ActionGlyphDrawable(private val color: Int, private val glyph: String) : Drawable() {
+private class ActionGlyphDrawable(
+    private val color: Int,
+    private val glyph: String,
+    private val iconWidth: Int = 24,
+    private val iconHeight: Int = 24,
+) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = this@ActionGlyphDrawable.color
         style = Paint.Style.STROKE
@@ -236,6 +241,7 @@ private class ActionGlyphDrawable(private val color: Int, private val glyph: Str
     override fun draw(canvas: Canvas) {
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
+        paint.strokeWidth = minOf(w, h) * 0.085f
         when (glyph) {
             "copy" -> {
                 canvas.drawRoundRect(w * 0.28f, h * 0.12f, w * 0.78f, h * 0.72f, 2f, 2f, paint)
@@ -269,8 +275,8 @@ private class ActionGlyphDrawable(private val color: Int, private val glyph: Str
             }
         }
     }
-    override fun getIntrinsicWidth() = 24
-    override fun getIntrinsicHeight() = 24
+    override fun getIntrinsicWidth() = iconWidth
+    override fun getIntrinsicHeight() = iconHeight
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
     override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
     @Deprecated("Deprecated in Java")
@@ -625,11 +631,11 @@ class MainActivity : Activity() {
         }
         addOption(R.drawable.ic_lpn_info, "LpnInfo") { showLpnInfo() }
         addOption(0, "Valor") { showLpnValuation() }.apply {
-            setImageDrawable(ActionGlyphDrawable(themeIconColor, "dollar"))
+            setImageDrawable(ActionGlyphDrawable(themeIconColor, "dollar", dp(32), dp(32)))
         }
         addOption(R.drawable.ic_csv, "ExprtCsv") { exportCsv() }
         addOption(0, "Borrar") { confirmDeleteWmsDownloads() }.apply {
-            setImageDrawable(ActionGlyphDrawable(themeIconColor, "trash"))
+            setImageDrawable(ActionGlyphDrawable(themeIconColor, "trash", dp(32), dp(32)))
         }
         popup.showAsDropDown(anchor)
     }
