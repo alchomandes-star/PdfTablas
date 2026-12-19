@@ -1,0 +1,231 @@
+diff --git a/app/src/main/java/com/example/pdftablas/CsvExport.kt b/app/src/main/java/com/example/pdftablas/CsvExport.kt
+new file mode 100644
+index 0000000..49a573b
+--- /dev/null
++++ b/app/src/main/java/com/example/pdftablas/CsvExport.kt
+@@ -0,0 +1,43 @@
++package com.example.pdftablas
++
++/** Exporta una tabla a texto CSV (UTF-8 con BOM, para que Excel respete tildes y ñ). */
++internal object CsvExport {
++    private const val BOM = "\uFEFF"
++    private const val NEW_LINE = "\r\n"
++
++    /** Todas las columnas y todas las filas, sin importar los filtros activos. */
++    fun build(table: PdfTable): String {
++        val prices = table.headers.indexOf(LpnValuator.PRICES_HEADER)
++        val out = StringBuilder(BOM)
++        out.append(table.headers.joinToString(",") { escape(it) }).append(NEW_LINE)
++        for (row in table.rows) {
++            out.append(
++                table.headers.indices.joinToString(",") { column ->
++                    val value = row.getOrElse(column) { "" }
++                    // «S/ 1,234.50» -> 1234.50, para que Excel lo trate como número.
++                    escape(if (column == prices) plainPrice(value) else value)
++                }
++            ).append(NEW_LINE)
++        }
++        return out.toString()
++    }
++
++    fun plainPrice(value: String): String =
++        value.trim().removePrefix("S/").replace(",", "").trim()
++
++    fun escape(value: String): String =
++        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
++            "\"" + value.replace("\"", "\"\"") + "\""
++        } else {
++            value
++        }
++
++    fun fileName(table: PdfTable): String {
++        val base = (table.cartonNumber ?: table.name)
++            .replace(Regex("\\.(pdf|csv|xlsx?)$", RegexOption.IGNORE_CASE), "")
++            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
++            .trim('_')
++            .ifEmpty { "tabla" }
++        return "$base.csv"
++    }
++}
+diff --git a/app/src/main/java/com/example/pdftablas/MainActivity.kt b/app/src/main/java/com/example/pdftablas/MainActivity.kt
+index 760df42..8624966 100644
+--- a/app/src/main/java/com/example/pdftablas/MainActivity.kt
++++ b/app/src/main/java/com/example/pdftablas/MainActivity.kt
+@@ -547,12 +547,40 @@ class MainActivity : Activity() {
+             clearColorFilter()
+         }
+         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
++        addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
+         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
+             confirmDeleteWmsDownloads()
+         }
+         popup.showAsDropDown(anchor)
+     }
+ 
++    /** Guarda la tabla actual (todas las filas y columnas) como CSV y abre el menú de compartir. */
++    private fun exportCsv() {
++        val table = current
++        if (table == null || table.rows.isEmpty()) {
++            sounds.play(AppSounds.Sound.ERROR)
++            Toast.makeText(this, "No hay una tabla con filas para exportar.", Toast.LENGTH_SHORT).show()
++            return
++        }
++        try {
++            val directory = File(cacheDir, "exports").apply { mkdirs() }
++            directory.listFiles()?.forEach { it.delete() }
++            val file = File(directory, CsvExport.fileName(table))
++            file.writeText(CsvExport.build(table), Charsets.UTF_8)
++            val uri = FileProvider.getUriForFile(this, "$packageName.textcapture", file)
++            val send = Intent(Intent.ACTION_SEND).apply {
++                type = "text/csv"
++                putExtra(Intent.EXTRA_STREAM, uri)
++                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++            }
++            startActivity(Intent.createChooser(send, "Exportar CSV"))
++        } catch (error: IOException) {
++            Toast.makeText(this, "No pude crear el archivo CSV.", Toast.LENGTH_LONG).show()
++        } catch (error: ActivityNotFoundException) {
++            Toast.makeText(this, "No hay ninguna app para compartir el CSV.", Toast.LENGTH_LONG).show()
++        }
++    }
++
+     private fun toggleSounds() {
+         sounds.enabled = !sounds.enabled
+         appPreferences.soundsEnabled = sounds.enabled
+diff --git a/app/src/main/res/drawable-nodpi/ic_csv.png b/app/src/main/res/drawable-nodpi/ic_csv.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..b71e9f2e62a9fddae2cbe748b4dd80ae93e579b4
+GIT binary patch
+literal 4063
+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
+RQVswB002ovPDHLkV1hoxeb)d0
+
+literal 0
+HcmV?d00001
+
+diff --git a/app/src/main/res/xml/text_capture_paths.xml b/app/src/main/res/xml/text_capture_paths.xml
+index 4e09600..f90344c 100644
+--- a/app/src/main/res/xml/text_capture_paths.xml
++++ b/app/src/main/res/xml/text_capture_paths.xml
+@@ -1,4 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <paths xmlns:android="http://schemas.android.com/apk/res/android">
+     <cache-path name="text_captures" path="text-captures/" />
++    <cache-path name="exports" path="exports/" />
+ </paths>
+diff --git a/app/src/test/java/com/example/pdftablas/CsvExportTest.kt b/app/src/test/java/com/example/pdftablas/CsvExportTest.kt
+new file mode 100644
+index 0000000..c1c2a5f
+--- /dev/null
++++ b/app/src/test/java/com/example/pdftablas/CsvExportTest.kt
+@@ -0,0 +1,33 @@
++package com.example.pdftablas
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class CsvExportTest {
++    @Test
++    fun exportsAllColumnsWithPlainPricesAndEscaping() {
++        val table = PdfTable(
++            name = "ListaEmpaque_x.pdf",
++            headers = listOf("Codigo", "Descripcion", "Faltantes", LpnValuator.PRICES_HEADER),
++            rows = mutableListOf(
++                listOf("1", "Caja, \"grande\"", "2", "S/ 1,234.50"),
++                listOf("2", "Otro", "", ""),
++            ),
++        )
++        val csv = CsvExport.build(table)
++        assertTrue(csv.startsWith("\uFEFF"))
++        assertEquals(
++            "Codigo,Descripcion,Faltantes,Precios\r\n" +
++                "1,\"Caja, \"\"grande\"\"\",2,1234.50\r\n" +
++                "2,Otro,,\r\n",
++            csv.removePrefix("\uFEFF"),
++        )
++    }
++
++    @Test
++    fun buildsSafeFileNames() {
++        assertEquals("ST123.csv", CsvExport.fileName(PdfTable(name = "a.pdf", cartonNumber = "ST123")))
++        assertEquals("Lista_1.csv", CsvExport.fileName(PdfTable(name = "Lista 1.pdf")))
++    }
++}

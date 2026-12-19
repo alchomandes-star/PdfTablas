@@ -1,0 +1,57 @@
+diff --git a/app/src/main/java/com/example/pdftablas/CsvExport.kt b/app/src/main/java/com/example/pdftablas/CsvExport.kt
+index 49a573b..424ef4e 100644
+--- a/app/src/main/java/com/example/pdftablas/CsvExport.kt
++++ b/app/src/main/java/com/example/pdftablas/CsvExport.kt
+@@ -5,16 +5,19 @@ internal object CsvExport {
+     private const val BOM = "\uFEFF"
+     private const val NEW_LINE = "\r\n"
+ 
++    /** Excel en español separa columnas con «;» y usa la coma como decimal. */
++    private const val DELIMITER = ";"
++
+     /** Todas las columnas y todas las filas, sin importar los filtros activos. */
+     fun build(table: PdfTable): String {
+         val prices = table.headers.indexOf(LpnValuator.PRICES_HEADER)
+         val out = StringBuilder(BOM)
+-        out.append(table.headers.joinToString(",") { escape(it) }).append(NEW_LINE)
++        out.append(table.headers.joinToString(DELIMITER) { escape(it) }).append(NEW_LINE)
+         for (row in table.rows) {
+             out.append(
+-                table.headers.indices.joinToString(",") { column ->
++                table.headers.indices.joinToString(DELIMITER) { column ->
+                     val value = row.getOrElse(column) { "" }
+-                    // «S/ 1,234.50» -> 1234.50, para que Excel lo trate como número.
++                    // «S/ 1,234.50» -> 1234,50, para que Excel lo trate como número.
+                     escape(if (column == prices) plainPrice(value) else value)
+                 }
+             ).append(NEW_LINE)
+@@ -23,10 +26,10 @@ internal object CsvExport {
+     }
+ 
+     fun plainPrice(value: String): String =
+-        value.trim().removePrefix("S/").replace(",", "").trim()
++        value.trim().removePrefix("S/").replace(",", "").trim().replace('.', ',')
+ 
+     fun escape(value: String): String =
+-        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
++        if (value.any { it == ';' || it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+             "\"" + value.replace("\"", "\"\"") + "\""
+         } else {
+             value
+diff --git a/app/src/test/java/com/example/pdftablas/CsvExportTest.kt b/app/src/test/java/com/example/pdftablas/CsvExportTest.kt
+index c1c2a5f..7a9d4e1 100644
+--- a/app/src/test/java/com/example/pdftablas/CsvExportTest.kt
++++ b/app/src/test/java/com/example/pdftablas/CsvExportTest.kt
+@@ -18,9 +18,9 @@ class CsvExportTest {
+         val csv = CsvExport.build(table)
+         assertTrue(csv.startsWith("\uFEFF"))
+         assertEquals(
+-            "Codigo,Descripcion,Faltantes,Precios\r\n" +
+-                "1,\"Caja, \"\"grande\"\"\",2,1234.50\r\n" +
+-                "2,Otro,,\r\n",
++            "Codigo;Descripcion;Faltantes;Precios\r\n" +
++                "1;\"Caja, \"\"grande\"\"\";2;1234,50\r\n" +
++                "2;Otro;;\r\n",
+             csv.removePrefix("\uFEFF"),
+         )
+     }

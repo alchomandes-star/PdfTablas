@@ -547,10 +547,38 @@ class MainActivity : Activity() {
             clearColorFilter()
         }
         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
+        addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
         }
         popup.showAsDropDown(anchor)
+    }
+
+    /** Guarda la tabla actual (todas las filas y columnas) como CSV y abre el menú de compartir. */
+    private fun exportCsv() {
+        val table = current
+        if (table == null || table.rows.isEmpty()) {
+            sounds.play(AppSounds.Sound.ERROR)
+            Toast.makeText(this, "No hay una tabla con filas para exportar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val directory = File(cacheDir, "exports").apply { mkdirs() }
+            directory.listFiles()?.forEach { it.delete() }
+            val file = File(directory, CsvExport.fileName(table))
+            file.writeText(CsvExport.build(table), Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(this, "$packageName.textcapture", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(send, "Exportar CSV"))
+        } catch (error: IOException) {
+            Toast.makeText(this, "No pude crear el archivo CSV.", Toast.LENGTH_LONG).show()
+        } catch (error: ActivityNotFoundException) {
+            Toast.makeText(this, "No hay ninguna app para compartir el CSV.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun toggleSounds() {
