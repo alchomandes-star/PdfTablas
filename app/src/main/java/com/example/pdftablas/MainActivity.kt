@@ -225,6 +225,32 @@ private class TwoAxisScrollView(
     }
 }
 
+private class ActionGlyphDrawable(private val color: Int, private val glyph: String) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = this@ActionGlyphDrawable.color
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    override fun draw(canvas: Canvas) {
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        if (glyph == "copy") {
+            canvas.drawRoundRect(w * 0.28f, h * 0.12f, w * 0.78f, h * 0.72f, 2f, 2f, paint)
+            canvas.drawRoundRect(w * 0.12f, h * 0.28f, w * 0.62f, h * 0.88f, 2f, 2f, paint)
+        } else {
+            canvas.drawLine(w * 0.2f, h * 0.2f, w * 0.8f, h * 0.8f, paint)
+            canvas.drawLine(w * 0.8f, h * 0.2f, w * 0.2f, h * 0.8f, paint)
+        }
+    }
+    override fun getIntrinsicWidth() = 24
+    override fun getIntrinsicHeight() = 24
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
 private class BarcodeIcon(color: Int, private val width: Int, private val height: Int) : Drawable() {
     private val paint = Paint().apply { this.color = color }
 
@@ -553,7 +579,6 @@ class MainActivity : Activity() {
             setImageDrawable(BarcodeIcon(themeIconColor, dp(28), dp(22)))
             clearColorFilter()
         }
-        addOption(android.R.drawable.ic_menu_save, "Copiar códigos / estilos seleccionados") { copyCodeSelection() }
         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
         addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
         addOption(android.R.drawable.ic_menu_info_details, "Revisar controles de tabla") { showTableChecks() }
@@ -2861,7 +2886,7 @@ class MainActivity : Activity() {
             return
         }
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(codeSelectionColumnName, values.joinToString("\\n")))
+        clipboard.setPrimaryClip(ClipData.newPlainText(codeSelectionColumnName, values.joinToString(",")))
         Toast.makeText(this, "${values.size} valores copiados.", Toast.LENGTH_SHORT).show()
         clearCodeSelection()
     }
@@ -2882,8 +2907,8 @@ class MainActivity : Activity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(20), 0, dp(12))
-            setBackgroundColor(Color.WHITE)
+            setPadding(dp(12), dp(20), dp(12), dp(12))
+            setBackgroundColor(themeSurfaceColor)
             addView(ImageView(this@MainActivity).apply {
                 setImageBitmap(Code128.bitmap(value, maxWidth, dp(140)))
                 scaleType = ImageView.ScaleType.CENTER
@@ -2893,16 +2918,45 @@ class MainActivity : Activity() {
                 text = value
                 textSize = 18f
                 gravity = Gravity.CENTER
-                setTextColor(Color.BLACK)
+                setTextColor(themeTextColor)
                 setTextIsSelectable(true)
-                setPadding(dp(12), dp(8), dp(12), 0)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
             })
         }
-        AlertDialog.Builder(this)
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+        fun actionButton(glyph: String, description: String, onClick: () -> Unit): ImageButton =
+            ImageButton(this).apply {
+                contentDescription = description
+                setImageDrawable(ActionGlyphDrawable(themeIconColor, glyph))
+                background = GradientDrawable().apply {
+                    setColor(themeBackgroundColor)
+                    setStroke(dp(1), themeBorderColor)
+                    cornerRadius = dp(8).toFloat()
+                }
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginStart = dp(8) }
+                setOnClickListener { onClick() }
+            }
+        val dialog = AlertDialog.Builder(this)
             .setTitle(columnName)
-            .setView(card)
-            .setPositiveButton("Cerrar", null)
-            .show()
+            .setView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(card)
+                addView(actions)
+            })
+            .create()
+        actions.addView(actionButton("copy", "Copiar código") {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText(columnName, value))
+            Toast.makeText(this, "Código copiado.", Toast.LENGTH_SHORT).show()
+        })
+        actions.addView(actionButton("close", "Cerrar") { dialog.dismiss() })
+        dialog.show()
     }
 
     private fun showBarcode() {
