@@ -44,6 +44,19 @@ class LpnValuationTest {
         assertEquals(5, result.rowSubtotals.size)
     }
 
+
+    @Test
+    fun distinguishesZeroCostFromInvalidCost() {
+        val result = LpnValuator.compute(
+            table("zero" to "1", "invalid" to "1"),
+            mapOf("zero" to "0.00", "invalid" to "not-a-price"),
+        )
+
+        assertEquals(listOf("zero"), result.zeroCostCodes)
+        assertEquals(listOf("invalid"), result.invalidCostCodes)
+        assertTrue(result.isPartial)
+    }
+
     @Test
     fun parsesBothCommonPriceFormatsAndFormatsSoles() {
         assertEquals(0, LpnValuator.parseCost("1,234.50")!!.compareTo(BigDecimal("1234.50")))
