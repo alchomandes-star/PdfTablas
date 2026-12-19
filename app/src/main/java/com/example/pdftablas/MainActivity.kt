@@ -2868,7 +2868,7 @@ class MainActivity : Activity() {
         renderTable()
         Toast.makeText(
             this,
-            if (codeCells.isEmpty()) "Selección vacía." else "${codeCells.size} celdas de $columnName seleccionadas. Usa el menú para copiar.",
+            if (codeCells.isEmpty()) "Selección vacía." else "${codeCells.size} celdas de $columnName seleccionadas. Toca una celda y pulsa copiar.",
             Toast.LENGTH_SHORT,
         ).show()
     }
@@ -2950,10 +2950,17 @@ class MainActivity : Activity() {
                 addView(actions)
             })
             .create()
-        actions.addView(actionButton("copy", "Copiar código") {
+        actions.addView(actionButton("copy", "Copiar código o selección") {
+            val table = current
+            val selectedValues = if (codeCells.isNotEmpty() && table != null) {
+                codeCells.sortedWith(compareBy<CellRef> { it.row }.thenBy { it.column })
+                    .mapNotNull { ref -> table.rows.getOrNull(ref.row)?.getOrNull(ref.column)?.takeIf(String::isNotBlank) }
+            } else emptyList()
+            val valuesToCopy = selectedValues.ifEmpty { listOf(value) }
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText(columnName, value))
-            Toast.makeText(this, "Código copiado.", Toast.LENGTH_SHORT).show()
+            clipboard.setPrimaryClip(ClipData.newPlainText(columnName, valuesToCopy.joinToString(",")))
+            Toast.makeText(this, if (selectedValues.isNotEmpty()) "${valuesToCopy.size} valores copiados." else "Código copiado.", Toast.LENGTH_SHORT).show()
+            if (selectedValues.isNotEmpty()) clearCodeSelection()
         })
         actions.addView(actionButton("close", "Cerrar") { dialog.dismiss() })
         dialog.show()
