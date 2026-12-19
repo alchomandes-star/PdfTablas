@@ -32,11 +32,15 @@ internal object CsvExport {
         }
 
         if (pricesColumn >= 0) {
-            val total = table.pricesTotal?.takeIf { it.isNotBlank() }
+            val reportedTotal = table.pricesTotal?.takeIf { it.isNotBlank() }
+            val isPartial = reportedTotal?.trim()?.endsWith("*") == true
+            val total = reportedTotal
                 ?: calculateTotal(table.rows.mapNotNull { it.getOrNull(pricesColumn) })
             if (!total.isNullOrBlank()) {
                 val totalRow = MutableList(table.headers.size) { "" }
-                if (totalRow.isNotEmpty()) totalRow[0] = "TOTAL:"
+                if (totalRow.isNotEmpty()) {
+                    totalRow[0] = if (isPartial) "TOTAL PARCIAL:" else "TOTAL:"
+                }
                 totalRow[pricesColumn] = plainPrice(total)
                 out.append(totalRow.joinToString(DELIMITER) { escape(it) }).append(NEW_LINE)
             }
