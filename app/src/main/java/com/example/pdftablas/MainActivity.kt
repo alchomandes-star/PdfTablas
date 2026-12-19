@@ -3783,7 +3783,7 @@ class MainActivity : Activity() {
             }
             val totalText = if (columnName == LpnValuator.PRICES_HEADER) LpnValuator.formatSoles(total)
                 else total.stripTrailingZeros().toPlainString()
-            results += "$columnName: $totalText (${cells.size} celdas)"
+            results += "$totalText · ${cells.size} celdas seleccionadas"
         }
 
         showStyledSumDialog(
