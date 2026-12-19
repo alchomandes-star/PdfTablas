@@ -227,6 +227,9 @@ class OracleWmsView(
         val total = batches.sumOf { it.size }
         val costs = HashMap<String, String>()
         var truncated = false
+        var nextBatch = 0
+        var inFlight = 0
+        var doneCodes = 0
     }
 
     private var costFetchId = 0
@@ -236,24 +239,37 @@ class OracleWmsView(
     }
 
     /**
-     * Consulta search_items en Oracle por grupos de [COST_BATCH_SIZE] códigos, uno tras otro.
-     * No usa la automatización de LPN: solo necesita la sesión de Oracle abierta en el WebView.
+     * Consulta search_items en Oracle por grupos de [COST_BATCH_SIZE] códigos, hasta
+     * [COST_PARALLEL_BATCHES] grupos a la vez.
+     * No usa la automatización de LPN: solo necesita la sesión de Oracle abierta en el WebView,
+     * así que también funciona mientras hay una búsqueda de LPN en curso.
      */
     fun fetchItemCosts(
         codes: List<String>,
         onProgress: (done: Int, total: Int) -> Unit,
         onDone: (ItemCostResult) -> Unit,
     ) {
-        if (isBusy) {
-            onDone(ItemCostResult.Failure("Hay una búsqueda de LPN en curso. Espera a que termine."))
-            return
-        }
         if (codes.isEmpty()) {
             onDone(ItemCostResult.Success(emptyMap(), false))
             return
         }
         val fetch = CostFetch(++costFetchId, codes.chunked(COST_BATCH_SIZE), onProgress, onDone)
-        startCostBatch(fetch, 0)
+        fetch.onProgress(0, fetch.total)
+        pumpCostFetch(fetch)
+    }
+
+    /** Lanza grupos hasta llenar el paralelismo y termina cuando no queda ninguno pendiente. */
+    private fun pumpCostFetch(fetch: CostFetch) {
+        if (fetch.id != costFetchId) return
+        while (fetch.inFlight < COST_PARALLEL_BATCHES && fetch.nextBatch < fetch.batches.size) {
+            val index = fetch.nextBatch++
+            fetch.inFlight++
+            startCostBatch(fetch, index)
+        }
+        if (fetch.inFlight == 0 && fetch.nextBatch >= fetch.batches.size) {
+            costFetchId++
+            fetch.onDone(ItemCostResult.Success(fetch.costs, fetch.truncated))
+        }
     }
 
     private fun failCostFetch(fetch: CostFetch, message: String) {
@@ -264,12 +280,6 @@ class OracleWmsView(
 
     private fun startCostBatch(fetch: CostFetch, index: Int) {
         if (fetch.id != costFetchId) return
-        if (index >= fetch.batches.size) {
-            costFetchId++
-            fetch.onDone(ItemCostResult.Success(fetch.costs, fetch.truncated))
-            return
-        }
-        fetch.onProgress(fetch.batches.take(index).sumOf { it.size }, fetch.total)
         val request = "c${fetch.id}_$index"
         val script = ITEM_COSTS_START_SCRIPT_TEMPLATE
             .replace(COST_CODES_PLACEHOLDER, JSONArray(fetch.batches[index]).toString())
@@ -316,7 +326,10 @@ class OracleWmsView(
                             }
                         }
                         if (json.optBoolean("truncated")) fetch.truncated = true
-                        startCostBatch(fetch, index + 1)
+                        fetch.inFlight--
+                        fetch.doneCodes += fetch.batches[index].size
+                        fetch.onProgress(fetch.doneCodes, fetch.total)
+                        pumpCostFetch(fetch)
                     }
                     "error" -> failCostFetch(fetch, json.optString("message", "Oracle devolvió un error."))
                     "pending" ->
@@ -1702,6 +1715,7 @@ class OracleWmsView(
         private const val COST_CODES_PLACEHOLDER = "__CODES__"
         private const val COST_REQUEST_PLACEHOLDER = "__REQ_ID__"
         private const val COST_BATCH_SIZE = 50
+        private const val COST_PARALLEL_BATCHES = 3
         private const val COST_POLL_MS = 250L
         private const val COST_TIMEOUT_MS = 60_000L
         private const val DOWNLOAD_POLL_INTERVAL_MS = 500L

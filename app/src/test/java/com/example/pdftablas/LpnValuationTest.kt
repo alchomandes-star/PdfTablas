@@ -46,6 +46,20 @@ class LpnValuationTest {
 
 
     @Test
+    fun zeroCostIsValuedAsZeroAndDoesNotMakeTheTotalPartial() {
+        val result = LpnValuator.compute(
+            table("1" to "2", "free" to "7"),
+            mapOf("1" to "5", "free" to "0"),
+        )
+
+        assertEquals(0, result.total.compareTo(BigDecimal("10.00")))
+        assertEquals(listOf("free"), result.zeroCostCodes)
+        assertEquals(2, result.valuedRows)
+        assertEquals(0, result.rowSubtotals[1]!!.compareTo(BigDecimal.ZERO))
+        assertFalse(result.isPartial)
+    }
+
+    @Test
     fun distinguishesZeroCostFromInvalidCost() {
         val result = LpnValuator.compute(
             table("zero" to "1", "invalid" to "1"),

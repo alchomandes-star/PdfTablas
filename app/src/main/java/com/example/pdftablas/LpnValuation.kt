@@ -75,10 +75,9 @@ internal object LpnValuator {
                 invalidCosts += code
                 return@mapIndexed null
             }
-            if (cost.signum() == 0) {
-                zero += code
-                return@mapIndexed null
-            }
+            // Un costo 0 es un dato válido: la fila vale 0.00 y no vuelve parcial el total.
+            // Se avisa aparte en zeroCostCodes para que se revise.
+            if (cost.signum() == 0) zero += code
             val units = parseUnits(row.getOrNull(unitsColumn).orEmpty())
             if (units == null || units.signum() < 0) {
                 badUnits += index + 1
