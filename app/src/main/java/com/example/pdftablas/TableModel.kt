@@ -39,6 +39,9 @@ internal data class PdfTable(
     /** Total del valorizado que se muestra en el encabezado de la columna «Precios». */
     var pricesTotal: String? = null,
 ) {
+    var dataVersion: Long = 0
+        private set
+
     private var normalizedRowsCache: List<List<String>>? = null
     val normalizedRows: List<List<String>>
         get() = normalizedRowsCache ?: rows.map { row -> row.map(::normalizeSearchText) }
@@ -73,6 +76,7 @@ internal data class PdfTable(
         }
         normalizedRowsCache = null
         columnValueCache = null
+        dataVersion++
     }
 
     fun setCell(row: Int, column: Int, value: String) {
