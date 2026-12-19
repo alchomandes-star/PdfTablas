@@ -553,7 +553,7 @@ class MainActivity : Activity() {
             setImageDrawable(BarcodeIcon(themeIconColor, dp(28), dp(22)))
             clearColorFilter()
         }
-        addOption(android.R.drawable.ic_menu_copy, "Copiar códigos / estilos seleccionados") { copyCodeSelection() }
+        addOption(android.R.drawable.ic_menu_save, "Copiar códigos / estilos seleccionados") { copyCodeSelection() }
         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
         addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
         addOption(android.R.drawable.ic_menu_info_details, "Revisar controles de tabla") { showTableChecks() }
