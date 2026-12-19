@@ -2610,16 +2610,23 @@ class MainActivity : Activity() {
         for (position in 0 until rowCount) {
             val rowIndex = if (order.isEmpty()) position else order[position]
             if (matchRows != null && rowIndex !in matchRows) continue
-            if (markedRows != null) {
-                val marked = rowIndex in markedRows
-                if (onlyMarked && !marked) continue
-                if (onlyUnmarked && marked) continue
-            }
+            // Cada filtro se evalúa por separado: al activar varios, la fila
+            // debe cumplirlos todos (AND), sin que uno desactive al otro.
+            val rowIsMarked = markedRows?.contains(rowIndex) == true
+            if (onlyMarked && !rowIsMarked) continue
+            if (onlyUnmarked && rowIsMarked) continue
+
             if (boxesColumn >= 0 && cartonBoxesBand(
                     table.rows[rowIndex].getOrElse(boxesColumn) { "" },
                 ) !in cartonBoxFilters) continue
-            if (shortagesColumn >= 0 &&
-                table.rows[rowIndex].getOrElse(shortagesColumn) { "" }.isBlank()) continue
+
+            if (shortagesColumn >= 0) {
+                val shortageValue = table.rows[rowIndex]
+                    .getOrElse(shortagesColumn) { "" }.trim()
+                val hasShortage = shortageValue.toDoubleOrNull()?.let { it > 0.0 }
+                    ?: shortageValue.isNotEmpty()
+                if (!hasShortage) continue
+            }
             result.add(rowIndex)
         }
         return result
