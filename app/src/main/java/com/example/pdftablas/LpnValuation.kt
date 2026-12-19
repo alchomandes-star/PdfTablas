@@ -15,6 +15,7 @@ internal data class LpnValuation(
     val rowSubtotals: List<BigDecimal?>,
     val missingCodes: List<String>,
     val zeroCostCodes: List<String>,
+    val invalidCostCodes: List<String>,
     val unreadableUnitRows: List<Int>,
     val blankCodeRows: List<Int>,
 ) {
@@ -55,6 +56,7 @@ internal object LpnValuator {
         var valued = 0
         val missing = LinkedHashSet<String>()
         val zero = LinkedHashSet<String>()
+        val invalidCosts = LinkedHashSet<String>()
         val badUnits = mutableListOf<Int>()
         val blankCodes = mutableListOf<Int>()
         val subtotals = table.rows.mapIndexed { index, row ->
@@ -69,7 +71,11 @@ internal object LpnValuator {
                 return@mapIndexed null
             }
             val cost = parseCost(rawCost)
-            if (cost == null || cost.signum() <= 0) {
+            if (cost == null || cost.signum() < 0) {
+                invalidCosts += code
+                return@mapIndexed null
+            }
+            if (cost.signum() == 0) {
                 zero += code
                 return@mapIndexed null
             }
@@ -92,6 +98,7 @@ internal object LpnValuator {
             rowSubtotals = subtotals,
             missingCodes = missing.toList(),
             zeroCostCodes = zero.toList(),
+            invalidCostCodes = invalidCosts.toList(),
             unreadableUnitRows = badUnits,
             blankCodeRows = blankCodes,
         )
