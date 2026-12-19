@@ -1622,15 +1622,10 @@ class MainActivity : Activity() {
         } else {
             "Centrar columnas hasta Faltantes"
         }
-        val column = table?.headers?.indexOf("Faltantes") ?: -1
-        val hasShortages = column >= 0 && table != null && table.hasValueInColumn(column)
-        onlyShortagesCheck.visibility = if (hasShortages) View.VISIBLE else View.GONE
-        if (!hasShortages && onlyShortagesCheck.isChecked) {
-            syncingShortageFilter = true
-            onlyShortagesCheck.isChecked = false
-            syncingShortageFilter = false
-            onlyShortages = false
-        }
+        // El filtro se muestra siempre que exista la columna; no se desactiva
+        // automáticamente al combinarlo con otros filtros.
+        val hasShortagesColumn = table?.headers?.contains("Faltantes") == true
+        onlyShortagesCheck.visibility = if (hasShortagesColumn) View.VISIBLE else View.GONE
     }
 
     private fun fixTableColumns(revealMatch: Boolean = true) {
@@ -2661,23 +2656,26 @@ class MainActivity : Activity() {
         for (position in 0 until rowCount) {
             val rowIndex = if (order.isEmpty()) position else order[position]
             if (matchRows != null && rowIndex !in matchRows) continue
-            // Cada filtro se evalúa por separado: al activar varios, la fila
-            // debe cumplirlos todos (AND), sin que uno desactive al otro.
+            // Los filtros de marcas y faltantes son independientes y se combinan
+            // mediante AND: la fila debe cumplir ambos cuando están activos.
             val rowIsMarked = markedRows?.contains(rowIndex) == true
-            if (onlyMarked && !rowIsMarked) continue
-            if (onlyUnmarked && rowIsMarked) continue
+            val passesMarkFilter = when {
+                onlyMarked -> rowIsMarked
+                onlyUnmarked -> !rowIsMarked
+                else -> true
+            }
+            val shortageValue = if (shortagesColumn >= 0) {
+                table.rows[rowIndex].getOrElse(shortagesColumn) { "" }.trim()
+            } else ""
+            val shortageNumber = shortageValue.replace(',', '.').toDoubleOrNull()
+            val passesShortageFilter = !onlyShortages ||
+                    (shortagesColumn >= 0 && (shortageNumber?.let { it > 0.0 }
+                        ?: shortageValue.isNotEmpty()))
+            if (!passesMarkFilter || !passesShortageFilter) continue
 
             if (boxesColumn >= 0 && cartonBoxesBand(
                     table.rows[rowIndex].getOrElse(boxesColumn) { "" },
                 ) !in cartonBoxFilters) continue
-
-            if (shortagesColumn >= 0) {
-                val shortageValue = table.rows[rowIndex]
-                    .getOrElse(shortagesColumn) { "" }.trim()
-                val hasShortage = shortageValue.toDoubleOrNull()?.let { it > 0.0 }
-                    ?: shortageValue.isNotEmpty()
-                if (!hasShortage) continue
-            }
             result.add(rowIndex)
         }
         return result
