@@ -34,7 +34,8 @@ internal object LpnValuator {
         if (column < 0) return emptyList()
         return LinkedHashSet<String>().apply {
             table.rows.forEach { row ->
-                row.getOrNull(column)?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+                val code = row.getOrNull(column)?.trim().orEmpty()
+                if (code.isNotEmpty()) add(code)
             }
         }.toList()
     }
