@@ -88,9 +88,13 @@ El proyecto está en `AndroidPdfTablas/` y se puede abrir con Android Studio.
   seleccionar su texto o copiarlo con «Copiar». «Borrar» permite elegir entre
   borrar las marcas o los datos de «Faltantes» de la tabla abierta, con confirmación.
 - Ordenar por cualquier encabezado y mostrar solo las filas coincidentes.
-- Filtrar para ver solo las filas buscadas, marcadas o no marcadas; los filtros
-  `Marcados` y `No marcados` son excluyentes. Un icono de embudo indica cuándo
-  hay filtros activos.
+- Filtrar para ver solo las filas buscadas, marcadas o no marcadas; `Marcados` y
+  `No marcados` son excluyentes entre sí, y `No marcados` puede combinarse con
+  `Faltantes` para mostrar únicamente filas sin marcar que tengan faltantes.
+  Un icono de embudo indica cuándo hay filtros activos.
+- Al tocar una celda de `Codigo`, `Estilo` o `Codigo Alternativo`, mostrar su
+  código de barras Code 128. Mantener pulsadas varias celdas de una misma columna
+  para seleccionarlas; se resaltan y se pueden copiar juntas desde el menú.
 - Usar los botones Verde, Rojo y Amarillo a la derecha de `Borrar` para
   filtrar por el número principal de cajas; se pueden combinar varios colores.
 - Interfaz adaptable a celular, tabla usando el espacio restante y barra de
