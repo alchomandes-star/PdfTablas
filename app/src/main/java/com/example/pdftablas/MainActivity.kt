@@ -367,10 +367,9 @@ class MainActivity : Activity() {
     private var tableColumnsFixed: Boolean
         get() = current?.columnsFixed ?: false
         set(value) { current?.columnsFixed = value }
-    private val sumCells = mutableSetOf<CellRef>()
-    private var sumSelectionActive = false
+    private val sumCellsByColumn = mutableMapOf<String, MutableSet<CellRef>>()
+    private val activeSumColumns = mutableSetOf<String>()
     private val codeCells = mutableSetOf<CellRef>()
-    private var sumColumnName = "Nro Cajas"
     private var itemCostFetchedAt: String? = null
 
     private lateinit var root: LinearLayout
@@ -463,7 +462,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (oracleVisible) hideOracle()
         else if (codeCells.isNotEmpty()) clearCodeSelection()
-        else if (sumCells.isNotEmpty() || sumSelectionActive) clearSumSelection()
+        else if (sumCellsByColumn.values.any { it.isNotEmpty() } || activeSumColumns.isNotEmpty()) clearSumSelection()
         else super.onBackPressed()
     }
 
@@ -582,7 +581,6 @@ class MainActivity : Activity() {
         }
         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
         addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
-        addOption(android.R.drawable.ic_menu_info_details, "Revisar controles de tabla") { showTableChecks() }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
         }
@@ -3485,7 +3483,7 @@ class MainActivity : Activity() {
             table.rows[rowIndex].forEachIndexed { column, value ->
                 val ref = CellRef(rowIndex, column)
                 val isPainted = ref in table.painted
-                val isSumCell = ref in sumCells
+                val isSumCell = sumCellsByColumn.values.any { ref in it }
                 val isCodeCell = ref in codeCells
                 val fill = when {
                     isSumCell || isCodeCell -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
@@ -3509,7 +3507,7 @@ class MainActivity : Activity() {
                 val isCodeLikeColumn = headerName.equals("Codigo", true) ||
                     headerName.equals("Estilo", true) || headerName.equals("Codigo Alternativo", true)
                 view.setOnClickListener {
-                    if (sumSelectionActive && isSumColumn && headerName == sumColumnName) toggleSumCell(ref)
+                    if (isSumColumn && headerName in activeSumColumns) toggleSumCell(ref)
                     else if (isShortagesColumn) editShortage(ref)
                     else if (isCodeLikeColumn) {
                         if (codeCells.isNotEmpty()) toggleCodeSelection(ref)
@@ -3524,7 +3522,7 @@ class MainActivity : Activity() {
                 }
                 if (isSumColumn) {
                     view.setOnLongClickListener {
-                        if (sumSelectionActive && headerName == sumColumnName) toggleSumCell(ref)
+                        if (headerName in activeSumColumns) toggleSumCell(ref)
                         else startSumSelection(ref)
                         true
                     }
@@ -3704,7 +3702,7 @@ class MainActivity : Activity() {
         val cell = row.getChildAt(ref.column) ?: return
         val table = current ?: return
         val fill = when {
-            ref in codeCells || ref in sumCells -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
+            ref in codeCells || sumCellsByColumn.values.any { ref in it } -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
             ref in table.painted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
             visibleIndex % 2 == 1 -> themed(Color.rgb(247, 249, 252), Color.rgb(42, 51, 63))
             else -> themeSurfaceColor
@@ -3718,7 +3716,7 @@ class MainActivity : Activity() {
         val row = renderedRowAt(visibleIndex) ?: return
         val cell = row.getChildAt(ref.column) ?: return
         val table = current ?: return
-        val isSelected = ref in sumCells
+        val isSelected = sumCellsByColumn.values.any { ref in it }
         val isPainted = ref in table.painted
         val fill = when {
             isSelected -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
@@ -3729,34 +3727,37 @@ class MainActivity : Activity() {
         cell.background = background(fill, themeBorderColor, 0)
     }
 
-    private fun parseSumValue(value: String): BigDecimal? =
-        if (sumColumnName == LpnValuator.PRICES_HEADER) LpnValuator.parseCost(value) else BoxQuantity.parse(value)
+    private fun parseSumValue(value: String, columnName: String): BigDecimal? =
+        if (columnName == LpnValuator.PRICES_HEADER) LpnValuator.parseCost(value) else BoxQuantity.parse(value)
 
     private fun startSumSelection(ref: CellRef) {
         val table = current ?: return
-        sumColumnName = table.headers.getOrNull(ref.column) ?: return
+        val columnName = table.headers.getOrNull(ref.column) ?: return
         val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
-        if (parseSumValue(value) == null) {
+        if (parseSumValue(value, columnName) == null) {
             sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
             return
         }
-        sumCells.clear()
-        sumCells.add(ref)
+        val cells = sumCellsByColumn.getOrPut(columnName) { mutableSetOf() }
+        cells.clear()
+        cells.add(ref)
+        activeSumColumns.add(columnName)
         sounds.play(AppSounds.Sound.SUM)
-        sumSelectionActive = true
         updateSumButtons()
         refreshSumCellAppearance(ref)
-        Toast.makeText(this, "Mantén presionadas otras celdas de $sumColumnName y pulsa + para ver la suma.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Mantén presionadas otras celdas de $columnName y pulsa + para ver la suma.", Toast.LENGTH_SHORT).show()
     }
 
     private fun toggleSumCell(ref: CellRef) {
+        val columnName = current?.headers?.getOrNull(ref.column) ?: return
+        val cells = sumCellsByColumn.getOrPut(columnName) { mutableSetOf() }
         val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
-        if (ref in sumCells) {
-            sumCells.remove(ref)
+        if (ref in cells) {
+            cells.remove(ref)
             sounds.play(AppSounds.Sound.OFF)
-        } else if (parseSumValue(value) != null) {
-            sumCells.add(ref)
+        } else if (parseSumValue(value, columnName) != null) {
+            cells.add(ref)
             sounds.play(AppSounds.Sound.SUM)
         } else {
             sounds.play(AppSounds.Sound.ERROR)
@@ -3767,44 +3768,63 @@ class MainActivity : Activity() {
     }
 
     private fun handleSumButton() {
-        val table = current ?: return
-        if (sumCells.isEmpty()) {
+        val columns = activeSumColumns.filter { !sumCellsByColumn[it].isNullOrEmpty() }
+        if (columns.isEmpty()) {
             sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "Selecciona al menos una celda.", Toast.LENGTH_SHORT).show()
             return
         }
+        if (columns.size == 1) {
+            showSumResult(columns.first())
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("¿Qué suma deseas ver?")
+            .setItems(columns.toTypedArray()) { _, which -> showSumResult(columns[which]) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showSumResult(columnName: String) {
+        val table = current ?: return
+        val cells = sumCellsByColumn[columnName].orEmpty()
+        if (cells.isEmpty()) return
         var total = BigDecimal.ZERO
-        for (ref in sumCells) {
+        for (ref in cells) {
             val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column)
-            val number = value?.let(::parseSumValue)
+            val number = value?.let { parseSumValue(it, columnName) }
             if (number == null) {
                 Toast.makeText(this, "No se puede sumar una celda seleccionada.", Toast.LENGTH_SHORT).show()
                 return
             }
             total = total.add(number)
         }
-        val totalText = if (sumColumnName == LpnValuator.PRICES_HEADER) LpnValuator.formatSoles(total)
+        val totalText = if (columnName == LpnValuator.PRICES_HEADER) LpnValuator.formatSoles(total)
             else total.stripTrailingZeros().toPlainString()
         AlertDialog.Builder(this)
-            .setTitle("Suma de $sumColumnName")
-            .setMessage("Total: $totalText\nCeldas seleccionadas: ${sumCells.size}")
+            .setTitle("Suma de $columnName")
+            .setMessage("Total: $totalText\\nCeldas seleccionadas: ${cells.size}")
             .setNegativeButton("Seguir seleccionando", null)
-            .setPositiveButton("Terminar") { _, _ -> clearSumSelection() }
+            .setPositiveButton("Terminar") { _, _ -> clearSumSelection(columnName) }
             .show()
     }
 
-    private fun clearSumSelection(render: Boolean = true) {
-        val previouslySelected = sumCells.toList()
-        sumCells.clear()
-        sumSelectionActive = false
-        updateSumButtons()
-        if (render) {
-            previouslySelected.forEach(::refreshSumCellAppearance)
+    private fun clearSumSelection(columnName: String? = null, render: Boolean = true) {
+        val previouslySelected = if (columnName == null) sumCellsByColumn.values.flatMap { it.toList() }
+            else sumCellsByColumn[columnName]?.toList().orEmpty()
+        if (columnName == null) {
+            sumCellsByColumn.clear()
+            activeSumColumns.clear()
+        } else {
+            sumCellsByColumn.remove(columnName)
+            activeSumColumns.remove(columnName)
         }
+        updateSumButtons()
+        if (render) previouslySelected.distinct().forEach(::refreshSumCellAppearance)
     }
 
     private fun updateSumButtons() {
-        val visible = sumCells.isNotEmpty() || sumSelectionActive
+        val visible = sumCellsByColumn.values.any { it.isNotEmpty() } || activeSumColumns.isNotEmpty()
         if (::sumButton.isInitialized) sumButton.visibility = if (visible) View.VISIBLE else View.GONE
         if (::cancelSumButton.isInitialized) cancelSumButton.visibility = if (visible) View.VISIBLE else View.GONE
     }
@@ -4129,7 +4149,14 @@ class MainActivity : Activity() {
                 LpnValuator.uniqueCodes(table).forEach { itemCostCache.remove(it) }
                 showLpnValuation()
             }
+            .setNegativeButton("Control de tabla", null)
             .show()
+            .also { dialog ->
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                    dialog.dismiss()
+                    showTableChecks()
+                }
+            }
     }
 
     /** Revisión rápida de duplicados y cantidades no interpretables de la tabla activa. */
