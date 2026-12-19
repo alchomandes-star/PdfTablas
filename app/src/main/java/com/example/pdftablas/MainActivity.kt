@@ -75,6 +75,8 @@ import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.Normalizer
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.concurrent.thread
@@ -341,6 +343,8 @@ class MainActivity : Activity() {
         set(value) { current?.columnsFixed = value }
     private val sumCells = mutableSetOf<CellRef>()
     private var sumSelectionActive = false
+    private var sumColumnName = "Nro Cajas"
+    private var itemCostFetchedAt: String? = null
 
     private lateinit var root: LinearLayout
     private lateinit var screen: FrameLayout
@@ -548,13 +552,14 @@ class MainActivity : Activity() {
         }
         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
         addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
+        addOption(android.R.drawable.ic_menu_info_details, "Revisar controles de tabla") { showTableChecks() }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
         }
         popup.showAsDropDown(anchor)
     }
 
-    /** Guarda la tabla actual (todas las filas y columnas) como CSV y abre el menú de compartir. */
+    /** Permite exportar todas las filas o el resultado de los filtros activos. */
     private fun exportCsv() {
         val table = current
         if (table == null || table.rows.isEmpty()) {
@@ -562,11 +567,23 @@ class MainActivity : Activity() {
             Toast.makeText(this, "No hay una tabla con filas para exportar.", Toast.LENGTH_SHORT).show()
             return
         }
+        val filteredRows = visibleRows()
+        val hasFilters = filteredRows.size != table.rows.size
+        val options = if (hasFilters) arrayOf("Toda la tabla (${table.rows.size} filas)", "Solo filas filtradas (${filteredRows.size})")
+            else arrayOf("Toda la tabla (${table.rows.size} filas)")
+        AlertDialog.Builder(this).setTitle("Exportar CSV").setItems(options) { _, which ->
+            val rows = if (hasFilters && which == 1) filteredRows else table.rows.indices.toList()
+            shareCsv(table, rows)
+        }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun shareCsv(table: PdfTable, rowIndices: List<Int>) {
         try {
             val directory = File(cacheDir, "exports").apply { mkdirs() }
             directory.listFiles()?.forEach { it.delete() }
-            val file = File(directory, CsvExport.fileName(table))
-            file.writeText(CsvExport.build(table), Charsets.UTF_8)
+            val suffix = if (rowIndices.size != table.rows.size) "_filtrado" else ""
+            val file = File(directory, CsvExport.fileName(table).removeSuffix(".csv") + suffix + ".csv")
+            file.writeText(CsvExport.build(table, rowIndices), Charsets.UTF_8)
             val uri = FileProvider.getUriForFile(this, "$packageName.textcapture", file)
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/csv"
@@ -2436,7 +2453,8 @@ class MainActivity : Activity() {
             evaluatedQuery = query
             return
         }
-        val terms = words(query)
+        val alternatives = searchGroups(query)
+        val terms = alternatives.flatten().distinct()
         val columns = table.headers.indices.filter { column ->
             searchColumns?.contains(table.headers[column]) ?: true
         }
@@ -2448,11 +2466,11 @@ class MainActivity : Activity() {
         } else {
             table.rows.indices
         }
-        if (terms.isNotEmpty()) {
+        if (alternatives.isNotEmpty()) {
             for (rowIndex in orderedRows) {
                 val row = table.normalizedRows.getOrNull(rowIndex) ?: continue
-                val rowMatches = terms.all { term ->
-                    columns.any { column -> row.getOrNull(column)?.contains(term) == true }
+                val rowMatches = alternatives.any { group ->
+                    group.all { term -> columns.any { column -> row.getOrNull(column)?.contains(term) == true } }
                 }
                 if (!rowMatches) continue
                 for (column in columns) {
@@ -2468,8 +2486,12 @@ class MainActivity : Activity() {
 
     private fun normalize(value: String): String = normalizeSearchText(value)
 
-    private fun words(value: String): List<String> =
-        normalize(value).split(Regex("\\s+")).filter(String::isNotBlank)
+    private fun searchGroups(value: String): List<List<String>> =
+        value.split(',').map { part ->
+            normalize(part).split(Regex("\\s+")).filter(String::isNotBlank)
+        }.filter { it.isNotEmpty() }
+
+    private fun words(value: String): List<String> = searchGroups(value).flatten().distinct()
 
     private fun moveMatch(delta: Int) {
         if (matches.isEmpty()) {
@@ -3295,17 +3317,19 @@ class MainActivity : Activity() {
                 if (renderRestrictColumns && column !in renderFirstFocusedColumn..renderLastFocusedColumn) {
                     view.visibility = View.GONE
                 }
-                val isBoxColumn = table.headers.getOrNull(column)
-                    ?.equals("Nro Cajas", ignoreCase = true) == true
-                val isShortagesColumn = table.headers.getOrNull(column) == "Faltantes"
+                val headerName = table.headers.getOrNull(column).orEmpty()
+                val isBoxColumn = headerName.equals("Nro Cajas", ignoreCase = true)
+                val isPriceColumn = headerName == LpnValuator.PRICES_HEADER
+                val isSumColumn = isBoxColumn || isPriceColumn
+                val isShortagesColumn = headerName == "Faltantes"
                 view.setOnClickListener {
-                    if (sumSelectionActive && isBoxColumn) toggleSumCell(ref)
+                    if (sumSelectionActive && isSumColumn && headerName == sumColumnName) toggleSumCell(ref)
                     else if (isShortagesColumn) editShortage(ref)
                     else confirmCell(ref)
                 }
-                if (isBoxColumn) {
+                if (isSumColumn) {
                     view.setOnLongClickListener {
-                        if (sumSelectionActive) toggleSumCell(ref)
+                        if (sumSelectionActive && headerName == sumColumnName) toggleSumCell(ref)
                         else startSumSelection(ref)
                         true
                     }
@@ -3495,9 +3519,14 @@ class MainActivity : Activity() {
         cell.background = background(fill, themeBorderColor, 0)
     }
 
+    private fun parseSumValue(value: String): BigDecimal? =
+        if (sumColumnName == LpnValuator.PRICES_HEADER) LpnValuator.parseCost(value) else BoxQuantity.parse(value)
+
     private fun startSumSelection(ref: CellRef) {
-        val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
-        if (BoxQuantity.parse(value) == null) {
+        val table = current ?: return
+        sumColumnName = table.headers.getOrNull(ref.column) ?: return
+        val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
+        if (parseSumValue(value) == null) {
             sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
             return
@@ -3508,7 +3537,7 @@ class MainActivity : Activity() {
         sumSelectionActive = true
         updateSumButtons()
         refreshSumCellAppearance(ref)
-        Toast.makeText(this, "Toca otras celdas y pulsa + para ver la suma.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Mantén presionadas otras celdas de $sumColumnName y pulsa + para ver la suma.", Toast.LENGTH_SHORT).show()
     }
 
     private fun toggleSumCell(ref: CellRef) {
@@ -3516,7 +3545,7 @@ class MainActivity : Activity() {
         if (ref in sumCells) {
             sumCells.remove(ref)
             sounds.play(AppSounds.Sound.OFF)
-        } else if (BoxQuantity.parse(value) != null) {
+        } else if (parseSumValue(value) != null) {
             sumCells.add(ref)
             sounds.play(AppSounds.Sound.SUM)
         } else {
@@ -3537,16 +3566,18 @@ class MainActivity : Activity() {
         var total = BigDecimal.ZERO
         for (ref in sumCells) {
             val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column)
-            val quantity = value?.let(BoxQuantity::parse)
-            if (quantity == null) {
+            val number = value?.let(::parseSumValue)
+            if (number == null) {
                 Toast.makeText(this, "No se puede sumar una celda seleccionada.", Toast.LENGTH_SHORT).show()
                 return
             }
-            total = total.add(quantity)
+            total = total.add(number)
         }
+        val totalText = if (sumColumnName == LpnValuator.PRICES_HEADER) LpnValuator.formatSoles(total)
+            else total.stripTrailingZeros().toPlainString()
         AlertDialog.Builder(this)
-            .setTitle("Suma de Nro Cajas")
-            .setMessage("Total: ${total.stripTrailingZeros().toPlainString()}\nCeldas seleccionadas: ${sumCells.size}")
+            .setTitle("Suma de $sumColumnName")
+            .setMessage("Total: $totalText\nCeldas seleccionadas: ${sumCells.size}")
             .setNegativeButton("Seguir seleccionando", null)
             .setPositiveButton("Terminar") { _, _ -> clearSumSelection() }
             .show()
@@ -3808,6 +3839,7 @@ class MainActivity : Activity() {
                             .show()
                     is OracleWmsView.ItemCostResult.Success -> {
                         itemCostCache.putAll(result.costs)
+                        itemCostFetchedAt = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
                         showValuationResult(table, result.truncated)
                     }
                 }
@@ -3833,6 +3865,7 @@ class MainActivity : Activity() {
         val details = StringBuilder()
         details.append("${result.uniqueCodes} códigos · ${result.totalRows} filas")
         details.append(" (${result.valuedRows} valorizadas)")
+        itemCostFetchedAt?.let { details.append("\nÚltima consulta Oracle: ").append(it) }
         if (result.missingCodes.isNotEmpty()) {
             details.append("\n\nSin resultado en Oracle (${result.missingCodes.size}): ")
                 .append(preview(result.missingCodes))
@@ -3882,6 +3915,46 @@ class MainActivity : Activity() {
                 LpnValuator.uniqueCodes(table).forEach { itemCostCache.remove(it) }
                 showLpnValuation()
             }
+            .show()
+    }
+
+    /** Revisión rápida de duplicados y cantidades no interpretables de la tabla activa. */
+    private fun showTableChecks() {
+        val table = current ?: return
+        val codeColumn = table.headers.indexOf(LpnValuator.CODE_HEADER)
+        val unitsColumn = table.headers.indexOf(LpnValuator.UNITS_HEADER)
+        val duplicates = if (codeColumn < 0) emptyMap() else table.rows.mapNotNull { row ->
+            row.getOrNull(codeColumn)?.trim()?.takeIf(String::isNotEmpty)
+        }.groupingBy { it }.eachCount().filterValues { it > 1 }
+        val invalidUnits = if (unitsColumn < 0) emptyList() else table.rows.withIndex().filter { (_, row) ->
+            val raw = row.getOrNull(unitsColumn).orEmpty()
+            raw.isNotBlank() && LpnValuator.parseUnits(raw) == null
+        }.map { it.index + 1 }
+        val blankUnits = if (unitsColumn < 0) 0 else table.rows.count { it.getOrNull(unitsColumn).isNullOrBlank() }
+        val missingCostCount = if (codeColumn < 0) 0 else table.rows.count { row ->
+            val code = row.getOrNull(codeColumn)?.trim().orEmpty()
+            code.isNotEmpty() && code !in itemCostCache
+        }
+        val zeroCostCount = if (codeColumn < 0) 0 else table.rows.count { row ->
+            val code = row.getOrNull(codeColumn)?.trim().orEmpty()
+            code.isNotEmpty() && itemCostCache[code]?.let(LpnValuator::parseCost)?.signum() == 0
+        }
+        val duplicateText = duplicates.entries.take(12).joinToString("\n") { (code, count) -> "$code ($count veces)" }
+            .ifBlank { "No se encontraron códigos repetidos." }
+        val message = buildString {
+            append("Códigos repetidos: ${duplicates.size} códigos")
+            if (duplicateText.isNotBlank() && duplicates.isNotEmpty()) append("\n").append(duplicateText)
+            append("\n\nCantidades inválidas: ${invalidUnits.size}")
+            if (invalidUnits.isNotEmpty()) append(" (filas ${invalidUnits.take(20).joinToString(", ")})")
+            append("\nCantidades vacías: $blankUnits")
+            append("\nArtículos sin costo consultado: $missingCostCount")
+            append("\nArtículos con costo cero: $zeroCostCount")
+            itemCostFetchedAt?.let { append("\n\nÚltima consulta Oracle: $it") }
+                ?: append("\n\nAún no se ha registrado una consulta de costos en esta sesión.")
+        }
+        AlertDialog.Builder(this).setTitle("Control de tabla").setMessage(message)
+            .setPositiveButton("Cerrar", null)
+            .setNeutralButton("Actualizar costos") { _, _ -> showLpnValuation() }
             .show()
     }
 
