@@ -33,7 +33,7 @@ class CsvExportTest {
         )
 
         val csv = CsvExport.build(table).removePrefix("\uFEFF")
-        assertTrue(csv.contains("TOTAL PARCIAL:;10,00\\r\\n"))
+        assertTrue(csv.contains("TOTAL PARCIAL:;10,00\r\n"))
     }
 
 
@@ -52,10 +52,10 @@ class CsvExportTest {
 
         val csv = CsvExport.build(table, listOf(0, 2)).removePrefix("\uFEFF")
 
-        assertTrue(csv.contains("'001;Primero;10,00\\r\\n"))
-        assertTrue(csv.contains("'003;Tercero;4,50\\r\\n"))
+        assertTrue(csv.contains("'001;Primero;10,00\r\n"))
+        assertTrue(csv.contains("'003;Tercero;4,50\r\n"))
         assertTrue(!csv.contains("'002;Segundo"))
-        assertTrue(csv.contains("TOTAL:;;14,50\\r\\n"))
+        assertTrue(csv.contains("TOTAL:;;14,50\r\n"))
     }
 
     @Test
