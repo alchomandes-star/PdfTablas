@@ -926,15 +926,25 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(44), dp(40)))
             topBar.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(36)))
         }
-        topBar.addView(ImageButton(this).apply {
-            setImageResource(R.drawable.ic_options)
-            setColorFilter(themeIconColor)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = "Más opciones"
-            setOnClickListener { showOptionsMenu(this) }
-        }, LinearLayout.LayoutParams(dp(40), dp(36)))
+        topBar.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "Opciones"
+                textSize = 11f
+                setTextColor(themeTextColor)
+                gravity = Gravity.CENTER_VERTICAL
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+            addView(ImageButton(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_options)
+                setColorFilter(themeIconColor)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                setBackgroundColor(Color.TRANSPARENT)
+                contentDescription = "Más opciones"
+                setOnClickListener { showOptionsMenu(this) }
+            }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        })
         root.addView(topBar)
 
         tableTabsScroll = HorizontalScrollView(this).apply {
@@ -990,11 +1000,19 @@ class MainActivity : Activity() {
             dp(34), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL,
         ))
         searchRow.addView(searchField, weighted())
+        searchRow.addView(TextView(this).apply {
+            text = "Columnas"
+            textSize = 10f
+            setTextColor(themeMutedColor)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), 0, 0, 0)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         searchSettingsButton = ImageButton(this).apply {
             setImageResource(android.R.drawable.ic_menu_manage)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(6), dp(6), dp(6), dp(6))
             setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Configurar columnas de búsqueda"
             setOnClickListener { chooseSearchColumns() }
         }
         searchRow.addView(searchSettingsButton, LinearLayout.LayoutParams(dp(32), dp(40)))
