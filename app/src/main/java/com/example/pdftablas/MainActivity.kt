@@ -372,6 +372,10 @@ class MainActivity : Activity() {
     private var sortedRowsCacheColumn = Int.MIN_VALUE
     private var sortedRowsCacheDescending = false
     private var sortedRowsCacheDataVersion = Long.MIN_VALUE
+    private var matchOrderCacheTable: PdfTable? = null
+    private var matchOrderCacheColumn = Int.MIN_VALUE
+    private var matchOrderCacheDescending = false
+    private var matchOrderCacheDataVersion = Long.MIN_VALUE
     private var rowsPendingRender: IntArray = intArrayOf()
     private var renderedRowsCount = 0
     private var renderedStartIndex = -1
@@ -3403,15 +3407,27 @@ class MainActivity : Activity() {
         // Reutilizar la ordenación mientras no cambien tabla, columna, dirección o datos.
         sortedRows = sortedRowsFor(table)
 
-        val activeMatch = matches.getOrNull(matchIndex)
-        val rowOrder = IntArray(table.rows.size) { Int.MAX_VALUE }
-        sortedRows.forEachIndexed { position, row -> rowOrder[row] = position }
-        matches = matches.sortedWith(
-            compareBy<CellRef> { rowOrder.getOrElse(it.row) { Int.MAX_VALUE } }.thenBy { it.column },
-        )
-        val activeMatchIndex = activeMatch?.let { matches.indexOf(it) } ?: -1
-        matchIndex = if (activeMatchIndex >= 0) activeMatchIndex
-        else matchIndex.coerceIn(0, max(0, matches.lastIndex))
+        // Las coincidencias ya se generan en el orden de sortedRows. Solo hace falta
+        // reordenarlas cuando cambia la ordenación de la tabla, no en cada render.
+        if (matchOrderCacheTable !== table ||
+            matchOrderCacheColumn != table.sortedColumn ||
+            matchOrderCacheDescending != table.sortDescending ||
+            matchOrderCacheDataVersion != table.dataVersion
+        ) {
+            val activeMatch = matches.getOrNull(matchIndex)
+            val rowOrder = IntArray(table.rows.size) { Int.MAX_VALUE }
+            sortedRows.forEachIndexed { position, row -> rowOrder[row] = position }
+            matches = matches.sortedWith(
+                compareBy<CellRef> { rowOrder.getOrElse(it.row) { Int.MAX_VALUE } }.thenBy { it.column },
+            )
+            val activeMatchIndex = activeMatch?.let { matches.indexOf(it) } ?: -1
+            matchIndex = if (activeMatchIndex >= 0) activeMatchIndex
+            else matchIndex.coerceIn(0, max(0, matches.lastIndex))
+            matchOrderCacheTable = table
+            matchOrderCacheColumn = table.sortedColumn
+            matchOrderCacheDescending = table.sortDescending
+            matchOrderCacheDataVersion = table.dataVersion
+        }
 
         val columnWidths = tableColumnWidths(table)
         val firstFocusedColumn = focusedFirstColumn(table)
