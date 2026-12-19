@@ -236,12 +236,37 @@ private class ActionGlyphDrawable(private val color: Int, private val glyph: Str
     override fun draw(canvas: Canvas) {
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
-        if (glyph == "copy") {
-            canvas.drawRoundRect(w * 0.28f, h * 0.12f, w * 0.78f, h * 0.72f, 2f, 2f, paint)
-            canvas.drawRoundRect(w * 0.12f, h * 0.28f, w * 0.62f, h * 0.88f, 2f, 2f, paint)
-        } else {
-            canvas.drawLine(w * 0.2f, h * 0.2f, w * 0.8f, h * 0.8f, paint)
-            canvas.drawLine(w * 0.8f, h * 0.2f, w * 0.2f, h * 0.8f, paint)
+        when (glyph) {
+            "copy" -> {
+                canvas.drawRoundRect(w * 0.28f, h * 0.12f, w * 0.78f, h * 0.72f, 2f, 2f, paint)
+                canvas.drawRoundRect(w * 0.12f, h * 0.28f, w * 0.62f, h * 0.88f, 2f, 2f, paint)
+            }
+            "dollar" -> {
+                val oldStyle = paint.style
+                val oldSize = paint.textSize
+                paint.style = Paint.Style.FILL
+                paint.textSize = h * 0.9f
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                val text = "$"
+                val x = (w - paint.measureText(text)) / 2f
+                val y = (h - paint.ascent() - paint.descent()) / 2f
+                canvas.drawText(text, x, y, paint)
+                paint.style = oldStyle
+                paint.textSize = oldSize
+            }
+            "trash" -> {
+                canvas.drawLine(w * 0.18f, h * 0.27f, w * 0.82f, h * 0.27f, paint)
+                canvas.drawLine(w * 0.38f, h * 0.14f, w * 0.62f, h * 0.14f, paint)
+                canvas.drawLine(w * 0.28f, h * 0.32f, w * 0.34f, h * 0.86f, paint)
+                canvas.drawLine(w * 0.72f, h * 0.32f, w * 0.66f, h * 0.86f, paint)
+                canvas.drawLine(w * 0.34f, h * 0.86f, w * 0.66f, h * 0.86f, paint)
+                canvas.drawLine(w * 0.45f, h * 0.4f, w * 0.46f, h * 0.75f, paint)
+                canvas.drawLine(w * 0.55f, h * 0.4f, w * 0.54f, h * 0.75f, paint)
+            }
+            else -> {
+                canvas.drawLine(w * 0.2f, h * 0.2f, w * 0.8f, h * 0.8f, paint)
+                canvas.drawLine(w * 0.8f, h * 0.2f, w * 0.2f, h * 0.8f, paint)
+            }
         }
     }
     override fun getIntrinsicWidth() = 24
@@ -599,10 +624,12 @@ class MainActivity : Activity() {
             clearColorFilter()
         }
         addOption(R.drawable.ic_lpn_info, "LpnInfo") { showLpnInfo() }
-        addOption(android.R.drawable.ic_menu_info_details, "Valor$") { showLpnValuation() }
+        addOption(0, "Valor") { showLpnValuation() }.apply {
+            setImageDrawable(ActionGlyphDrawable(themeIconColor, "dollar"))
+        }
         addOption(R.drawable.ic_csv, "ExprtCsv") { exportCsv() }
-        addOption(android.R.drawable.ic_menu_delete, "Borrar") {
-            confirmDeleteWmsDownloads()
+        addOption(0, "Borrar") { confirmDeleteWmsDownloads() }.apply {
+            setImageDrawable(ActionGlyphDrawable(themeIconColor, "trash"))
         }
         popup.showAsDropDown(anchor)
     }
