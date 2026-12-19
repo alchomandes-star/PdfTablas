@@ -1,0 +1,60 @@
+diff --git a/app/src/main/java/com/example/pdftablas/LpnValuation.kt b/app/src/main/java/com/example/pdftablas/LpnValuation.kt
+index 2e808fc..0ad8e70 100644
+--- a/app/src/main/java/com/example/pdftablas/LpnValuation.kt
++++ b/app/src/main/java/com/example/pdftablas/LpnValuation.kt
+@@ -116,6 +116,9 @@ internal object LpnValuator {
+         return BoxQuantity.parse(s)
+     }
+ 
++    /** Formato en soles: «S/ 1,234.50». */
++    fun formatSoles(value: BigDecimal): String = "S/ " + format(value)
++
+     /** Separador de miles y 2 decimales. */
+     fun format(value: BigDecimal): String {
+         val symbols = DecimalFormatSymbols(Locale.US)
+diff --git a/app/src/main/java/com/example/pdftablas/MainActivity.kt b/app/src/main/java/com/example/pdftablas/MainActivity.kt
+index 98dd29f..760df42 100644
+--- a/app/src/main/java/com/example/pdftablas/MainActivity.kt
++++ b/app/src/main/java/com/example/pdftablas/MainActivity.kt
+@@ -3376,7 +3376,7 @@ class MainActivity : Activity() {
+                 "Faltantes" -> 86
+                 "Nro Paquetes" -> 88
+                 "Nro Unids" -> 74
+-                LpnValuator.PRICES_HEADER -> 96
++                LpnValuator.PRICES_HEADER -> 110
+                 else -> 86
+             }
+         }.toIntArray()
+@@ -3792,9 +3792,9 @@ class MainActivity : Activity() {
+         // Columna «Precios»: costo × Nro Unids por fila; el encabezado lleva el total.
+         table.setColumn(
+             LpnValuator.PRICES_HEADER,
+-            result.rowSubtotals.map { it?.let(LpnValuator::format) ?: "" },
++            result.rowSubtotals.map { it?.let(LpnValuator::formatSoles) ?: "" },
+         )
+-        table.pricesTotal = LpnValuator.format(result.total) + if (result.isPartial) "*" else ""
++        table.pricesTotal = LpnValuator.formatSoles(result.total) + if (result.isPartial) "*" else ""
+         if (current === table) {
+             recalculateMatches()
+             renderTable()
+@@ -3835,7 +3835,7 @@ class MainActivity : Activity() {
+             textSize = 12f
+         })
+         content.addView(TextView(this).apply {
+-            text = LpnValuator.format(result.total)
++            text = LpnValuator.formatSoles(result.total)
+             textSize = 30f
+             setTypeface(typeface, Typeface.BOLD)
+         })
+diff --git a/app/src/test/java/com/example/pdftablas/LpnValuationTest.kt b/app/src/test/java/com/example/pdftablas/LpnValuationTest.kt
+index 6f1ae87..791f2a2 100644
+--- a/app/src/test/java/com/example/pdftablas/LpnValuationTest.kt
++++ b/app/src/test/java/com/example/pdftablas/LpnValuationTest.kt
+@@ -53,6 +53,7 @@ class LpnValuationTest {
+         assertEquals(0, LpnValuator.parseUnits("1,200")!!.compareTo(BigDecimal("1200")))
+         assertEquals(0, LpnValuator.parseUnits("24")!!.compareTo(BigDecimal("24")))
+         assertEquals("1,234.50", LpnValuator.format(BigDecimal("1234.5")))
++        assertEquals("S/ 1,234.50", LpnValuator.formatSoles(BigDecimal("1234.5")))
+     }
+ 
+     @Test

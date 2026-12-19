@@ -23,7 +23,7 @@ internal data class CellRef(val row: Int, val column: Int)
 
 internal data class PdfTable(
     val name: String,
-    val headers: List<String> = HEADERS,
+    var headers: List<String> = HEADERS,
     val rows: MutableList<List<String>> = mutableListOf(),
     val painted: MutableSet<CellRef> = mutableSetOf(),
     val history: ArrayDeque<Set<CellRef>> = ArrayDeque(),
@@ -36,6 +36,8 @@ internal data class PdfTable(
     var sortDescending: Boolean = false,
     var shortagesMode: Boolean = false,
     var parseWarning: String? = null,
+    /** Total del valorizado que se muestra en el encabezado de la columna «Precios». */
+    var pricesTotal: String? = null,
 ) {
     private var normalizedRowsCache: List<List<String>>? = null
     val normalizedRows: List<List<String>>
@@ -53,6 +55,24 @@ internal data class PdfTable(
         val result = rows.any { it.getOrElse(column) { "" }.isNotBlank() }
         columnValueCache = Triple(column, rows.size, result)
         return result
+    }
+
+    /** Crea (al final) o reemplaza la columna [header] con un valor por fila. */
+    fun setColumn(header: String, values: List<String>) {
+        require(values.size == rows.size) { "Se esperaban ${rows.size} valores." }
+        var column = headers.indexOf(header)
+        if (column < 0) {
+            headers = headers + header
+            column = headers.lastIndex
+        }
+        for (index in rows.indices) {
+            rows[index] = rows[index].toMutableList().apply {
+                while (size <= column) add("")
+                set(column, values[index])
+            }
+        }
+        normalizedRowsCache = null
+        columnValueCache = null
     }
 
     fun setCell(row: Int, column: Int, value: String) {

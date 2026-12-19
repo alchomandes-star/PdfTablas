@@ -3323,7 +3323,7 @@ class MainActivity : Activity() {
             if (header) setTypeface(typeface, Typeface.BOLD)
             val columnName = current?.headers?.getOrNull(column)
             gravity = if (isTablet || header || columnName == "Faltantes" || columnName == "Nro Cajas" || columnName == "Nro Paquetes" ||
-                columnName == "Nro Unids") Gravity.CENTER else Gravity.CENTER_VERTICAL
+                columnName == "Nro Unids" || columnName == LpnValuator.PRICES_HEADER) Gravity.CENTER else Gravity.CENTER_VERTICAL
             includeFontPadding = isPainted
             maxLines = if (header || columnName == "Descripcion") 2 else 1
             val horizontalPadding = (6 * zoom).roundToInt()
@@ -3356,6 +3356,9 @@ class MainActivity : Activity() {
 
     private fun displayHeader(table: PdfTable, header: String): String {
         val total = table.cartonBoxes
+        if (header == LpnValuator.PRICES_HEADER) {
+            return table.pricesTotal?.let { "$header ($it)" } ?: header
+        }
         if (header != "Nro Cajas" || total == null) return header
         val formatted = total.toBigDecimalOrNull()?.setScale(3, RoundingMode.HALF_UP)
             ?.toPlainString() ?: total
@@ -3373,6 +3376,7 @@ class MainActivity : Activity() {
                 "Faltantes" -> 86
                 "Nro Paquetes" -> 88
                 "Nro Unids" -> 74
+                LpnValuator.PRICES_HEADER -> 110
                 else -> 86
             }
         }.toIntArray()
@@ -3785,6 +3789,16 @@ class MainActivity : Activity() {
 
     private fun showValuationResult(table: PdfTable, truncated: Boolean) {
         val result = LpnValuator.compute(table, itemCostCache)
+        // Columna «Precios»: costo × Nro Unids por fila; el encabezado lleva el total.
+        table.setColumn(
+            LpnValuator.PRICES_HEADER,
+            result.rowSubtotals.map { it?.let(LpnValuator::formatSoles) ?: "" },
+        )
+        table.pricesTotal = LpnValuator.formatSoles(result.total) + if (result.isPartial) "*" else ""
+        if (current === table) {
+            recalculateMatches()
+            renderTable()
+        }
         fun preview(items: List<String>, max: Int = 8) =
             items.take(max).joinToString(", ") + if (items.size > max) " y ${items.size - max} más" else ""
 
@@ -3821,7 +3835,7 @@ class MainActivity : Activity() {
             textSize = 12f
         })
         content.addView(TextView(this).apply {
-            text = LpnValuator.format(result.total)
+            text = LpnValuator.formatSoles(result.total)
             textSize = 30f
             setTypeface(typeface, Typeface.BOLD)
         })
