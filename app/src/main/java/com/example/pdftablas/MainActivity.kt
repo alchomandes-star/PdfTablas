@@ -2933,6 +2933,7 @@ class MainActivity : Activity() {
     }
 
     private fun startCopySelectionMode() {
+        clearSumSelection()
         clearCodeSelection()
         copySelectionMode = true
         updateCodeSelectionButtons()
@@ -3771,6 +3772,7 @@ class MainActivity : Activity() {
         if (columnName == LpnValuator.PRICES_HEADER) LpnValuator.parseCost(value) else BoxQuantity.parse(value)
 
     private fun startSumSelection(ref: CellRef) {
+        clearCodeSelection()
         val table = current ?: return
         val columnName = table.headers.getOrNull(ref.column) ?: return
         val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column) ?: return
