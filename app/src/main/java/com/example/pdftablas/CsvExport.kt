@@ -1,5 +1,8 @@
 package com.example.pdftablas
 
+import java.math.BigDecimal
+import java.math.RoundingMode
+
 /** Exporta la tabla completa a CSV compatible con Excel en español. */
 internal object CsvExport {
     private const val BOM = "\uFEFF"
@@ -28,31 +31,66 @@ internal object CsvExport {
             ).append(NEW_LINE)
         }
 
-        // El total se guarda como una fila independiente, no solo en el encabezado visual.
-        val total = table.pricesTotal
-        if (pricesColumn >= 0 && !total.isNullOrBlank()) {
-            val totalRow = MutableList(table.headers.size) { "" }
-            if (totalRow.isNotEmpty()) totalRow[0] = "TOTAL:"
-            totalRow[pricesColumn] = plainPrice(total)
-            out.append(totalRow.joinToString(DELIMITER) { escape(it) }).append(NEW_LINE)
+        if (pricesColumn >= 0) {
+            val total = table.pricesTotal?.takeIf { it.isNotBlank() }
+                ?: calculateTotal(table.rows.mapNotNull { it.getOrNull(pricesColumn) })
+            if (!total.isNullOrBlank()) {
+                val totalRow = MutableList(table.headers.size) { "" }
+                if (totalRow.isNotEmpty()) totalRow[0] = "TOTAL:"
+                totalRow[pricesColumn] = plainPrice(total)
+                out.append(totalRow.joinToString(DELIMITER) { escape(it) }).append(NEW_LINE)
+            }
         }
         return out.toString()
     }
 
-    /**
-     * El apóstrofo inicial hace que Excel trate códigos numéricos como texto:
-     * conserva ceros iniciales y evita notación científica/pérdida de precisión.
-     */
+    /** Excel interpreta el apóstrofo inicial como prefijo de texto y conserva ceros y dígitos. */
     private fun asExcelText(value: String): String =
-        if (value.isNotEmpty() && value.first() != '\'' ) "'$value" else value
+        if (value.isNotEmpty() && !value.startsWith("'")) "'$value" else value
 
-    /** «S/ 1,234.50» -> «1234,50», usando coma decimal para Excel en español. */
-    fun plainPrice(value: String): String =
-        value.trim()
-            .removePrefix("S/")
-            .trim()
-            .replace(",", "")
+    /** Convierte importes con formato peruano o internacional a decimal con coma. */
+    fun plainPrice(value: String): String {
+        val clean = value.trim().removePrefix("S/").trim().replace(" ", "")
+            .removeSuffix("*")
+        if (clean.isEmpty()) return ""
+        val normalized = when {
+            clean.contains(',') && clean.contains('.') -> {
+                if (clean.lastIndexOf('.') > clean.lastIndexOf(',')) clean.replace(",", "")
+                else clean.replace(".", "").replace(',', '.')
+            }
+            clean.contains(',') -> clean.replace(',', '.')
+            else -> clean
+        }
+        return normalized.toBigDecimalOrNull()
+            ?.setScale(2, RoundingMode.HALF_UP)
+            ?.toPlainString()
+            ?.replace('.', ',')
+            ?: value.trim()
+    }
+
+    private fun calculateTotal(values: List<String>): String? {
+        val parsed = values.mapNotNull { parsePrice(it) }
+        if (parsed.isEmpty()) return null
+        return parsed.fold(BigDecimal.ZERO, BigDecimal::add)
+            .setScale(2, RoundingMode.HALF_UP)
+            .toPlainString()
             .replace('.', ',')
+    }
+
+    private fun parsePrice(value: String): BigDecimal? {
+        val clean = value.trim().removePrefix("S/").trim().replace(" ", "")
+            .removeSuffix("*")
+        if (clean.isEmpty()) return null
+        val normalized = when {
+            clean.contains(',') && clean.contains('.') -> {
+                if (clean.lastIndexOf('.') > clean.lastIndexOf(',')) clean.replace(",", "")
+                else clean.replace(".", "").replace(',', '.')
+            }
+            clean.contains(',') -> clean.replace(',', '.')
+            else -> clean
+        }
+        return normalized.toBigDecimalOrNull()
+    }
 
     fun escape(value: String): String =
         if (value.any { it == ';' || it == '"' || it == '\n' || it == '\r' }) {
