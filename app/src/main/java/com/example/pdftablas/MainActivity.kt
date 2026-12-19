@@ -3543,72 +3543,139 @@ class MainActivity : Activity() {
         bottomParams.height = (count - end) * rowHeight
         bottomRowsSpacer?.layoutParams = bottomParams
 
-        if (tableContainer.childCount > 3) {
-            tableContainer.removeViews(2, tableContainer.childCount - 3)
-        }
-        renderedStartIndex = start
-        renderedRowsCount = 0
+        // Conservar las filas que siguen dentro de la ventana y crear solo las nuevas.
+        val oldStart = renderedStartIndex
+        val oldEnd = oldStart + renderedRowsCount
+        val overlapStart = maxOf(start, oldStart)
+        val overlapEnd = minOf(end, oldEnd)
+        val hasOverlap = renderedRowsCount > 0 && overlapStart < overlapEnd
 
-        // Preparar las selecciones una sola vez por ventana, no por cada celda.
         val selectedSumCells = sumCellsByColumn.values
             .asSequence()
             .flatMap { it.asSequence() }
             .toHashSet()
         val selectedCodeCells = codeCells.toHashSet()
 
-        for (visibleRow in start until end) {
-            val rowIndex = rowsPendingRender[visibleRow]
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                isBaselineAligned = false
+        if (hasOverlap) {
+            val removedBefore = overlapStart - oldStart
+            if (removedBefore > 0) tableContainer.removeViews(2, removedBefore)
+
+            val overlapCount = overlapEnd - overlapStart
+            val removedAfter = oldEnd - overlapEnd
+            if (removedAfter > 0) {
+                tableContainer.removeViews(2 + overlapCount, removedAfter)
             }
-            table.rows[rowIndex].forEachIndexed { column, value ->
-                val ref = CellRef(rowIndex, column)
-                val isPainted = ref in table.painted
-                val isSumCell = ref in selectedSumCells
-                val isCodeCell = ref in selectedCodeCells
-                val fill = when {
-                    isSumCell || isCodeCell -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
-                    isPainted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
-                    visibleRow % 2 == 1 -> themed(ALTERNATE_BG, Color.rgb(42, 51, 63))
-                    else -> themeSurfaceColor
-                }
-                val view = cellView(
-                    value, fill, themeBorderColor, false, column, renderColumnWidths, isPainted,
-                    if (ref in renderMatchingCells) renderSearchTerms else emptyList(),
-                    ref == matches.getOrNull(matchIndex),
+
+            val prefixCount = overlapStart - start
+            for (visibleRow in (overlapStart - 1) downTo start) {
+                val rowIndex = rowsPendingRender[visibleRow]
+                tableContainer.addView(
+                    createRenderedRow(table, rowIndex, visibleRow, rowHeight, selectedSumCells, selectedCodeCells),
+                    2,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, rowHeight),
                 )
-                if (renderRestrictColumns && column !in renderFirstFocusedColumn..renderLastFocusedColumn) {
-                    view.visibility = View.GONE
-                }
-                val headerName = table.headers.getOrNull(column).orEmpty()
-                val isBoxColumn = headerName.equals("Nro Cajas", ignoreCase = true)
-                val isPriceColumn = headerName == LpnValuator.PRICES_HEADER
-                val isSumColumn = isBoxColumn || isPriceColumn
-                val isShortagesColumn = headerName == "Faltantes"
-                val isCodeLikeColumn = headerName.equals("Codigo", true) ||
-                    headerName.equals("Estilo", true) || headerName.equals("Codigo Alternativo", true)
-                view.setOnClickListener {
-                    if (copySelectionMode) addCopySelection(ref)
-                    else if (isSumColumn && headerName in activeSumColumns) toggleSumCell(ref)
-                    else if (isShortagesColumn) editShortage(ref)
-                    else if (isCodeLikeColumn) showCellBarcode(headerName, value)
-                    else confirmCell(ref)
-                }
-                if (isSumColumn) {
-                    view.setOnLongClickListener {
-                        if (headerName in activeSumColumns) toggleSumCell(ref)
-                        else startSumSelection(ref)
-                        true
+            }
+
+            for (visibleRow in overlapEnd until end) {
+                val rowIndex = rowsPendingRender[visibleRow]
+                tableContainer.addView(
+                    createRenderedRow(table, rowIndex, visibleRow, rowHeight, selectedSumCells, selectedCodeCells),
+                    tableContainer.childCount - 1,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, rowHeight),
+                )
+            }
+
+            // Las filas retenidas pueden cambiar de paridad al desplazarse una cantidad impar.
+            if ((overlapStart - oldStart) % 2 != 0) {
+                for (offset in 0 until overlapCount) {
+                    val visibleRow = start + prefixCount + offset
+                    val row = tableContainer.getChildAt(2 + prefixCount + offset) as? ViewGroup
+                        ?: continue
+                    for (column in 0 until row.childCount) {
+                        val ref = CellRef(rowsPendingRender[visibleRow], column)
+                        val isSelected = ref in selectedSumCells || ref in selectedCodeCells
+                        val fill = when {
+                            isSelected -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
+                            ref in table.painted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
+                            visibleRow % 2 == 1 -> themed(ALTERNATE_BG, Color.rgb(42, 51, 63))
+                            else -> themeSurfaceColor
+                        }
+                        row.getChildAt(column).background = background(fill, themeBorderColor, 0)
                     }
                 }
-                row.addView(view)
             }
-            tableContainer.addView(row, tableContainer.childCount - 1, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, rowHeight,
-            ))
-            renderedRowsCount++
+        } else {
+            if (tableContainer.childCount > 3) {
+                tableContainer.removeViews(2, tableContainer.childCount - 3)
+            }
+            for (visibleRow in start until end) {
+                val rowIndex = rowsPendingRender[visibleRow]
+                tableContainer.addView(
+                    createRenderedRow(table, rowIndex, visibleRow, rowHeight, selectedSumCells, selectedCodeCells),
+                    tableContainer.childCount - 1,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, rowHeight),
+                )
+            }
         }
+
+        renderedStartIndex = start
+        renderedRowsCount = end - start
+    }
+
+    private fun createRenderedRow(
+        table: PdfTable,
+        rowIndex: Int,
+        visibleRow: Int,
+        rowHeight: Int,
+        selectedSumCells: Set<CellRef>,
+        selectedCodeCells: Set<CellRef>,
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+        }
+        table.rows[rowIndex].forEachIndexed { column, value ->
+            val ref = CellRef(rowIndex, column)
+            val isPainted = ref in table.painted
+            val isSelected = ref in selectedSumCells || ref in selectedCodeCells
+            val fill = when {
+                isSelected -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
+                isPainted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
+                visibleRow % 2 == 1 -> themed(ALTERNATE_BG, Color.rgb(42, 51, 63))
+                else -> themeSurfaceColor
+            }
+            val view = cellView(
+                value, fill, themeBorderColor, false, column, renderColumnWidths, isPainted,
+                if (ref in renderMatchingCells) renderSearchTerms else emptyList(),
+                ref == matches.getOrNull(matchIndex),
+            )
+            if (renderRestrictColumns && column !in renderFirstFocusedColumn..renderLastFocusedColumn) {
+                view.visibility = View.GONE
+            }
+            val headerName = table.headers.getOrNull(column).orEmpty()
+            val isBoxColumn = headerName.equals("Nro Cajas", ignoreCase = true)
+            val isPriceColumn = headerName == LpnValuator.PRICES_HEADER
+            val isSumColumn = isBoxColumn || isPriceColumn
+            val isShortagesColumn = headerName == "Faltantes"
+            val isCodeLikeColumn = headerName.equals("Codigo", true) ||
+                headerName.equals("Estilo", true) || headerName.equals("Codigo Alternativo", true)
+            view.setOnClickListener {
+                if (copySelectionMode) addCopySelection(ref)
+                else if (isSumColumn && headerName in activeSumColumns) toggleSumCell(ref)
+                else if (isShortagesColumn) editShortage(ref)
+                else if (isCodeLikeColumn) showCellBarcode(headerName, value)
+                else confirmCell(ref)
+            }
+            if (isSumColumn) {
+                view.setOnLongClickListener {
+                    if (headerName in activeSumColumns) toggleSumCell(ref)
+                    else startSumSelection(ref)
+                    true
+                }
+            }
+            row.addView(view)
+        }
+        return row
     }
 
     private fun ensureRowRendered(visibleIndex: Int) {
