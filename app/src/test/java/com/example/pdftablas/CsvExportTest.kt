@@ -24,6 +24,19 @@ class CsvExportTest {
     }
 
     @Test
+    fun labelsPartialValuationTotalInCsv() {
+        val table = PdfTable(
+            name = "Lista.pdf",
+            headers = listOf("Codigo", "Precios"),
+            rows = mutableListOf(listOf("001", "S/ 10.00")),
+            pricesTotal = "S/ 10.00*",
+        )
+
+        val csv = CsvExport.build(table).removePrefix("\uFEFF")
+        assertTrue(csv.contains("TOTAL PARCIAL:;10,00\\r\\n"))
+    }
+
+    @Test
     fun formatsInternationalPricesAndEscapesCsvValues() {
         assertEquals("1234,50", CsvExport.plainPrice("S/ 1,234.50"))
         assertEquals("1234,50", CsvExport.plainPrice("S/ 1.234,50"))
