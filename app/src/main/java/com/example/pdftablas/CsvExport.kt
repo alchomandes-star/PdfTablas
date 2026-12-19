@@ -10,13 +10,15 @@ internal object CsvExport {
     private const val DELIMITER = ";"
     private val TEXT_CODE_HEADERS = setOf("Codigo", "Codigo Alternativo", "Estilo")
 
-    /** Exporta todas las filas y columnas, sin aplicar filtros visuales. */
-    fun build(table: PdfTable): String {
+    /** Exporta todas las columnas y las filas indicadas; por defecto exporta la tabla completa. */
+    fun build(table: PdfTable, rowIndices: List<Int> = table.rows.indices.toList()): String {
         val pricesColumn = table.headers.indexOf("Precios")
+        val selectedRows = rowIndices.filter { it in table.rows.indices }
         val out = StringBuilder(BOM)
         out.append(table.headers.joinToString(DELIMITER) { escape(it) }).append(NEW_LINE)
 
-        for (row in table.rows) {
+        for (rowIndex in selectedRows) {
+            val row = table.rows[rowIndex]
             out.append(
                 table.headers.indices.joinToString(DELIMITER) { column ->
                     val header = table.headers[column]
@@ -34,13 +36,13 @@ internal object CsvExport {
         if (pricesColumn >= 0) {
             val reportedTotal = table.pricesTotal?.takeIf { it.isNotBlank() }
             val isPartial = reportedTotal?.trim()?.endsWith("*") == true
-            val total = reportedTotal
-                ?: calculateTotal(table.rows.mapNotNull { it.getOrNull(pricesColumn) })
+            val isWholeTable = selectedRows.size == table.rows.size &&
+                selectedRows.toSet() == table.rows.indices.toSet()
+            val total = if (isWholeTable) reportedTotal else null
+                ?: calculateTotal(selectedRows.mapNotNull { table.rows[it].getOrNull(pricesColumn) })
             if (!total.isNullOrBlank()) {
                 val totalRow = MutableList(table.headers.size) { "" }
-                if (totalRow.isNotEmpty()) {
-                    totalRow[0] = if (isPartial) "TOTAL PARCIAL:" else "TOTAL:"
-                }
+                if (totalRow.isNotEmpty()) totalRow[0] = if (isPartial) "TOTAL PARCIAL:" else "TOTAL:"
                 totalRow[pricesColumn] = plainPrice(total)
                 out.append(totalRow.joinToString(DELIMITER) { escape(it) }).append(NEW_LINE)
             }
