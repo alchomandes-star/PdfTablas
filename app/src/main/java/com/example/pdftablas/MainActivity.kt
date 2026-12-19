@@ -343,6 +343,8 @@ class MainActivity : Activity() {
         set(value) { current?.columnsFixed = value }
     private val sumCells = mutableSetOf<CellRef>()
     private var sumSelectionActive = false
+    private val codeCells = mutableSetOf<CellRef>()
+    private var codeSelectionColumnName = ""
     private var sumColumnName = "Nro Cajas"
     private var itemCostFetchedAt: String? = null
 
@@ -433,6 +435,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
         if (oracleVisible) hideOracle()
+        else if (codeCells.isNotEmpty()) clearCodeSelection()
         else if (sumCells.isNotEmpty() || sumSelectionActive) clearSumSelection()
         else super.onBackPressed()
     }
@@ -550,6 +553,7 @@ class MainActivity : Activity() {
             setImageDrawable(BarcodeIcon(themeIconColor, dp(28), dp(22)))
             clearColorFilter()
         }
+        addOption(0, "Copiar códigos / estilos seleccionados") { copyCodeSelection() }
         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
         addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
         addOption(android.R.drawable.ic_menu_info_details, "Revisar controles de tabla") { showTableChecks() }
@@ -2829,6 +2833,78 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun toggleCodeSelection(ref: CellRef, columnName: String) {
+        if (codeSelectionColumnName != columnName) {
+            codeCells.clear()
+            codeSelectionColumnName = columnName
+        }
+        if (!codeCells.add(ref)) codeCells.remove(ref)
+        if (codeCells.isEmpty()) codeSelectionColumnName = ""
+        renderTable()
+        Toast.makeText(
+            this,
+            if (codeCells.isEmpty()) "Selección vacía." else "${codeCells.size} celdas de $columnName seleccionadas. Usa el menú para copiar.",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    private fun copyCodeSelection() {
+        val table = current ?: return
+        if (codeCells.isEmpty()) {
+            Toast.makeText(this, "Mantén pulsadas celdas de Código, Estilo o Código Alternativo para seleccionarlas.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val values = codeCells.sortedWith(compareBy<CellRef> { it.row }.thenBy { it.column })
+            .mapNotNull { ref -> table.rows.getOrNull(ref.row)?.getOrNull(ref.column)?.takeIf(String::isNotBlank) }
+        if (values.isEmpty()) {
+            Toast.makeText(this, "La selección no contiene valores para copiar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(codeSelectionColumnName, values.joinToString("\\n")))
+        Toast.makeText(this, "${values.size} valores copiados.", Toast.LENGTH_SHORT).show()
+        clearCodeSelection()
+    }
+
+    private fun clearCodeSelection() {
+        codeCells.clear()
+        codeSelectionColumnName = ""
+        if (current != null) renderTable()
+    }
+
+    private fun showCellBarcode(columnName: String, rawValue: String) {
+        val value = rawValue.trim()
+        if (value.isEmpty() || !Code128.canEncode(value)) {
+            Toast.makeText(this, "El valor de $columnName no se puede representar como código de barras.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val maxWidth = minOf(resources.displayMetrics.widthPixels - dp(80), dp(480))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(20), 0, dp(12))
+            setBackgroundColor(Color.WHITE)
+            addView(ImageView(this@MainActivity).apply {
+                setImageBitmap(Code128.bitmap(value, maxWidth, dp(140)))
+                scaleType = ImageView.ScaleType.CENTER
+                contentDescription = "Código de barras de $columnName: $value"
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = value
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setTextColor(Color.BLACK)
+                setTextIsSelectable(true)
+                setPadding(dp(12), dp(8), dp(12), 0)
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle(columnName)
+            .setView(card)
+            .setPositiveButton("Cerrar", null)
+            .show()
+    }
+
     private fun showBarcode() {
         val lpn = current?.cartonNumber
         if (lpn == null || !Code128.canEncode(lpn)) {
@@ -3303,8 +3379,9 @@ class MainActivity : Activity() {
                 val ref = CellRef(rowIndex, column)
                 val isPainted = ref in table.painted
                 val isSumCell = ref in sumCells
+                val isCodeCell = ref in codeCells
                 val fill = when {
-                    isSumCell -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
+                    isSumCell || isCodeCell -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
                     isPainted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
                     visibleRow % 2 == 1 -> themed(ALTERNATE_BG, Color.rgb(42, 51, 63))
                     else -> themeSurfaceColor
@@ -3322,10 +3399,19 @@ class MainActivity : Activity() {
                 val isPriceColumn = headerName == LpnValuator.PRICES_HEADER
                 val isSumColumn = isBoxColumn || isPriceColumn
                 val isShortagesColumn = headerName == "Faltantes"
+                val isCodeLikeColumn = headerName.equals("Codigo", true) ||
+                    headerName.equals("Estilo", true) || headerName.equals("Codigo Alternativo", true)
                 view.setOnClickListener {
                     if (sumSelectionActive && isSumColumn && headerName == sumColumnName) toggleSumCell(ref)
                     else if (isShortagesColumn) editShortage(ref)
+                    else if (isCodeLikeColumn) showCellBarcode(headerName, value)
                     else confirmCell(ref)
+                }
+                if (isCodeLikeColumn) {
+                    view.setOnLongClickListener {
+                        toggleCodeSelection(ref, headerName)
+                        true
+                    }
                 }
                 if (isSumColumn) {
                     view.setOnLongClickListener {
