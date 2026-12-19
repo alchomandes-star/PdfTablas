@@ -3954,7 +3954,10 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this).setTitle("Control de tabla").setMessage(message)
             .setPositiveButton("Cerrar", null)
-            .setNeutralButton("Actualizar costos") { _, _ -> showLpnValuation() }
+            .setNeutralButton("Actualizar costos") { _, _ ->
+                LpnValuator.uniqueCodes(table).forEach { itemCostCache.remove(it) }
+                showLpnValuation()
+            }
             .show()
     }
 
