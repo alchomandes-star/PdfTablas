@@ -3768,23 +3768,39 @@ class MainActivity : Activity() {
     }
 
     private fun handleSumButton() {
+        val table = current ?: return
         val columns = activeSumColumns.filter { !sumCellsByColumn[it].isNullOrEmpty() }
         if (columns.isEmpty()) {
             sounds.play(AppSounds.Sound.ERROR)
             Toast.makeText(this, "Selecciona al menos una celda.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (columns.size == 1) {
-            showSumResult(columns.first())
-            return
+
+        val results = mutableListOf<String>()
+        for (columnName in columns) {
+            val cells = sumCellsByColumn[columnName].orEmpty()
+            var total = BigDecimal.ZERO
+            for (ref in cells) {
+                val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column)
+                val number = value?.let { parseSumValue(it, columnName) }
+                if (number == null) {
+                    Toast.makeText(this, "No se puede sumar una celda seleccionada.", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                total = total.add(number)
+            }
+            val totalText = if (columnName == LpnValuator.PRICES_HEADER) LpnValuator.formatSoles(total)
+                else total.stripTrailingZeros().toPlainString()
+            results += "$columnName: $totalText (${cells.size} celdas)"
         }
+
         AlertDialog.Builder(this)
-            .setTitle("¿Qué suma deseas ver?")
-            .setItems(columns.toTypedArray()) { _, which -> showSumResult(columns[which]) }
-            .setNegativeButton("Cancelar", null)
+            .setTitle("Resultado de las sumas")
+            .setMessage(results.joinToString("\n"))
+            .setNegativeButton("Seguir seleccionando", null)
+            .setPositiveButton("Terminar") { _, _ -> clearSumSelection() }
             .show()
     }
-
     private fun showSumResult(columnName: String) {
         val table = current ?: return
         val cells = sumCellsByColumn[columnName].orEmpty()
