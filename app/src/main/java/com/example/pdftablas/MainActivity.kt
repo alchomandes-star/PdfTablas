@@ -411,6 +411,8 @@ class MainActivity : Activity() {
     private lateinit var shortagesButton: Button
     private lateinit var sumButton: Button
     private lateinit var cancelSumButton: Button
+    private lateinit var copyCodeButton: Button
+    private lateinit var cancelCodeButton: Button
     private lateinit var filterIndicator: ImageView
 
     private val current: PdfTable?
@@ -1229,6 +1231,20 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         statusRow.addView(cancelSumButton, LinearLayout.LayoutParams(dp(36), if (isTablet) dp(40) else dp(28)))
+        copyCodeButton = compactButton("⧉") { copyCodeSelection() }.apply {
+            textSize = 15f
+            minimumHeight = 0
+            contentDescription = "Copiar celdas seleccionadas"
+            visibility = View.GONE
+        }
+        statusRow.addView(copyCodeButton, LinearLayout.LayoutParams(dp(36), if (isTablet) dp(40) else dp(28)))
+        cancelCodeButton = compactButton("×") { clearCodeSelection() }.apply {
+            textSize = 14f
+            minimumHeight = 0
+            contentDescription = "Cancelar selección de códigos"
+            visibility = View.GONE
+        }
+        statusRow.addView(cancelCodeButton, LinearLayout.LayoutParams(dp(36), if (isTablet) dp(40) else dp(28)))
         root.addView(statusRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, if (isTablet) dp(46) else dp(28),
         ))
@@ -2858,27 +2874,47 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun toggleCodeSelection(ref: CellRef, columnName: String) {
-        if (codeSelectionColumnName != columnName) {
-            codeCells.clear()
-            codeSelectionColumnName = columnName
+    private fun startCodeSelection(ref: CellRef, columnName: String) {
+        val table = current ?: return
+        if (table.rows.getOrNull(ref.row)?.getOrNull(ref.column).isNullOrBlank()) {
+            Toast.makeText(this, "La celda está vacía.", Toast.LENGTH_SHORT).show()
+            return
         }
-        if (!codeCells.add(ref)) codeCells.remove(ref)
-        if (codeCells.isEmpty()) codeSelectionColumnName = ""
-        renderTable()
-        Toast.makeText(
-            this,
-            if (codeCells.isEmpty()) "Selección vacía." else "${codeCells.size} celdas de $columnName seleccionadas. Toca una celda y pulsa copiar.",
-            Toast.LENGTH_SHORT,
-        ).show()
+        codeCells.clear()
+        codeSelectionColumnName = columnName
+        codeCells.add(ref)
+        updateCodeSelectionButtons()
+        refreshCodeCellAppearance(ref)
+        Toast.makeText(this, "Modo copiar: toca otras celdas de $columnName y pulsa copiar.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleCodeSelection(ref: CellRef, columnName: String) {
+        if (codeCells.isEmpty() || codeSelectionColumnName != columnName) {
+            startCodeSelection(ref, columnName)
+            return
+        }
+        if (ref in codeCells) {
+            codeCells.remove(ref)
+            sounds.play(AppSounds.Sound.OFF)
+        } else {
+            val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column)
+            if (value.isNullOrBlank()) {
+                Toast.makeText(this, "La celda está vacía.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            codeCells.add(ref)
+            sounds.play(AppSounds.Sound.TAP)
+        }
+        if (codeCells.isEmpty()) {
+            codeSelectionColumnName = ""
+            updateCodeSelectionButtons()
+        }
+        refreshCodeCellAppearance(ref)
     }
 
     private fun copyCodeSelection() {
         val table = current ?: return
-        if (codeCells.isEmpty()) {
-            Toast.makeText(this, "Mantén pulsadas celdas de Código, Estilo o Código Alternativo para seleccionarlas.", Toast.LENGTH_LONG).show()
-            return
-        }
+        if (codeCells.isEmpty()) return
         val values = codeCells.sortedWith(compareBy<CellRef> { it.row }.thenBy { it.column })
             .mapNotNull { ref -> table.rows.getOrNull(ref.row)?.getOrNull(ref.column)?.takeIf(String::isNotBlank) }
         if (values.isEmpty()) {
@@ -2892,9 +2928,17 @@ class MainActivity : Activity() {
     }
 
     private fun clearCodeSelection() {
+        val previouslySelected = codeCells.toList()
         codeCells.clear()
         codeSelectionColumnName = ""
-        if (current != null) renderTable()
+        updateCodeSelectionButtons()
+        previouslySelected.forEach(::refreshCodeCellAppearance)
+    }
+
+    private fun updateCodeSelectionButtons() {
+        val visible = codeCells.isNotEmpty()
+        if (::copyCodeButton.isInitialized) copyCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
+        if (::cancelCodeButton.isInitialized) cancelCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     private fun showCellBarcode(columnName: String, rawValue: String) {
@@ -3197,6 +3241,7 @@ class MainActivity : Activity() {
         saveCurrentScrollPosition()
         codeCells.clear()
         codeSelectionColumnName = ""
+        updateCodeSelectionButtons()
         selectedIndex = index
         updateLpnInfoPriority()
         resetSearch()
@@ -3467,12 +3512,12 @@ class MainActivity : Activity() {
                 view.setOnClickListener {
                     if (sumSelectionActive && isSumColumn && headerName == sumColumnName) toggleSumCell(ref)
                     else if (isShortagesColumn) editShortage(ref)
-                    else if (isCodeLikeColumn) showCellBarcode(headerName, value)
+                    else if (isCodeLikeColumn) toggleCodeSelection(ref, headerName)
                     else confirmCell(ref)
                 }
                 if (isCodeLikeColumn) {
                     view.setOnLongClickListener {
-                        toggleCodeSelection(ref, headerName)
+                        showCellBarcode(headerName, value)
                         true
                     }
                 }
@@ -3651,6 +3696,21 @@ class MainActivity : Activity() {
      * Actualiza únicamente la celda afectada por la selección de suma.
      * Evita reconstruir hasta 120 filas cada vez que el usuario toca una celda.
      */
+    private fun refreshCodeCellAppearance(ref: CellRef) {
+        val visibleIndex = rowsPendingRender.indexOf(ref.row)
+        if (visibleIndex < 0) return
+        val row = renderedRowAt(visibleIndex) ?: return
+        val cell = row.getChildAt(ref.column) ?: return
+        val table = current ?: return
+        val fill = when {
+            ref in codeCells || ref in sumCells -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
+            ref in table.painted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
+            visibleIndex % 2 == 1 -> themed(Color.rgb(247, 249, 252), Color.rgb(42, 51, 63))
+            else -> themeSurfaceColor
+        }
+        cell.background = background(fill, themeBorderColor, 0)
+    }
+
     private fun refreshSumCellAppearance(ref: CellRef) {
         val visibleIndex = rowsPendingRender.indexOf(ref.row)
         if (visibleIndex < 0) return
