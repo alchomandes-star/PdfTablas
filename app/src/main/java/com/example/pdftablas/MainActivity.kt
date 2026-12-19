@@ -368,6 +368,10 @@ class MainActivity : Activity() {
     private val cartonBoxFilters = mutableSetOf<CartonBoxBand>()
     private val cartonBoxFilterButtons = mutableMapOf<CartonBoxBand, Button>()
     private var sortedRows: List<Int> = emptyList()
+    private var sortedRowsCacheTable: PdfTable? = null
+    private var sortedRowsCacheColumn = Int.MIN_VALUE
+    private var sortedRowsCacheDescending = false
+    private var sortedRowsCacheDataVersion = Long.MIN_VALUE
     private var rowsPendingRender: IntArray = intArrayOf()
     private var renderedRowsCount = 0
     private var renderedStartIndex = -1
@@ -3335,6 +3339,46 @@ class MainActivity : Activity() {
         refresh(centerFocusedColumns = closingSelected, restoreVerticalPosition = closingSelected)
     }
 
+    private fun sortedRowsFor(table: PdfTable): List<Int> {
+        val column = table.sortedColumn
+        val descending = table.sortDescending
+        val dataVersion = table.dataVersion
+        if (sortedRowsCacheTable === table &&
+            sortedRowsCacheColumn == column &&
+            sortedRowsCacheDescending == descending &&
+            sortedRowsCacheDataVersion == dataVersion
+        ) {
+            return sortedRows
+        }
+
+        val result = if (column >= 0 && column < table.headers.size) {
+            val direction = if (descending) -1 else 1
+            val descriptionColumn = table.headers.indexOfFirst {
+                it.equals("Descripcion", ignoreCase = true)
+            }
+            val descriptionSortValues = if (column == descriptionColumn) {
+                table.rows.map { row -> normalize(row.getOrElse(column) { "" }.trim()) }
+            } else null
+            table.rows.indices.sortedWith { a, b ->
+                val comparison = descriptionSortValues?.let { values ->
+                    values[a].compareTo(values[b])
+                } ?: compareCells(
+                    table.rows[a].getOrElse(column) { "" },
+                    table.rows[b].getOrElse(column) { "" },
+                )
+                direction * comparison
+            }
+        } else {
+            table.rows.indices.toList()
+        }
+
+        sortedRowsCacheTable = table
+        sortedRowsCacheColumn = column
+        sortedRowsCacheDescending = descending
+        sortedRowsCacheDataVersion = dataVersion
+        return result
+    }
+
     private fun renderTable() {
         if (!::tableContainer.isInitialized) return
         refreshShortagesButton()
@@ -3356,25 +3400,8 @@ class MainActivity : Activity() {
             return
         }
 
-        // Mantener el orden de filas calculado antes de crear las vistas.
-        sortedRows = if (sortedColumn >= 0 && sortedColumn < table.headers.size) {
-            val direction = if (sortDescending) -1 else 1
-            val descriptionColumn = table.headers.indexOfFirst {
-                it.equals("Descripcion", ignoreCase = true)
-            }
-            val descriptionSortValues = if (sortedColumn == descriptionColumn) {
-                table.rows.map { row -> normalize(row.getOrElse(sortedColumn) { "" }.trim()) }
-            } else null
-            table.rows.indices.sortedWith { a, b ->
-                val comparison = descriptionSortValues?.let { values ->
-                    values[a].compareTo(values[b])
-                } ?: compareCells(
-                    table.rows[a].getOrElse(sortedColumn) { "" },
-                    table.rows[b].getOrElse(sortedColumn) { "" },
-                )
-                direction * comparison
-            }
-        } else table.rows.indices.toList()
+        // Reutilizar la ordenación mientras no cambien tabla, columna, dirección o datos.
+        sortedRows = sortedRowsFor(table)
 
         val activeMatch = matches.getOrNull(matchIndex)
         val rowOrder = IntArray(table.rows.size) { Int.MAX_VALUE }
