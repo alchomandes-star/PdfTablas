@@ -3871,8 +3871,12 @@ class MainActivity : Activity() {
                 .append(preview(result.missingCodes))
         }
         if (result.zeroCostCodes.isNotEmpty()) {
-            details.append("\n\nCosto vacío o en 0 (${result.zeroCostCodes.size}): ")
+            details.append("\n\nCosto igual a cero (${result.zeroCostCodes.size}): ")
                 .append(preview(result.zeroCostCodes))
+        }
+        if (result.invalidCostCodes.isNotEmpty()) {
+            details.append("\n\nCosto inválido (${result.invalidCostCodes.size}): ")
+                .append(preview(result.invalidCostCodes))
         }
         if (result.unreadableUnitRows.isNotEmpty()) {
             details.append("\n\nNro Unids ilegible en las filas: ")
@@ -3939,6 +3943,12 @@ class MainActivity : Activity() {
             val code = row.getOrNull(codeColumn)?.trim().orEmpty()
             code.isNotEmpty() && itemCostCache[code]?.let(LpnValuator::parseCost)?.signum() == 0
         }
+        val invalidCostCount = if (codeColumn < 0) 0 else table.rows.count { row ->
+            val code = row.getOrNull(codeColumn)?.trim().orEmpty()
+            val raw = itemCostCache[code]
+            code.isNotEmpty() && raw != null && (LpnValuator.parseCost(raw) == null ||
+                LpnValuator.parseCost(raw)?.signum() == -1)
+        }
         val duplicateText = duplicates.entries.take(12).joinToString("\n") { (code, count) -> "$code ($count veces)" }
             .ifBlank { "No se encontraron códigos repetidos." }
         val message = buildString {
@@ -3949,6 +3959,7 @@ class MainActivity : Activity() {
             append("\nCantidades vacías: $blankUnits")
             append("\nArtículos sin costo consultado: $missingCostCount")
             append("\nArtículos con costo cero: $zeroCostCount")
+            append("\nArtículos con costo inválido: $invalidCostCount")
             itemCostFetchedAt?.let { append("\n\nÚltima consulta Oracle: $it") }
                 ?: append("\n\nAún no se ha registrado una consulta de costos en esta sesión.")
         }
