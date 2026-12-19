@@ -586,22 +586,22 @@ class MainActivity : Activity() {
             ))
             return image
         }
-        addOption(R.drawable.ic_folder_open, "Abrir PDF o archivo") { openFiles() }
-        addOption(R.drawable.ic_theme, "Cambiar tema") { showThemeDialog() }
+        addOption(R.drawable.ic_folder_open, "Abrir") { openFiles() }
+        addOption(R.drawable.ic_theme, "Tema") { showThemeDialog() }
         addOption(
             if (sounds.enabled) android.R.drawable.ic_lock_silent_mode_off
             else android.R.drawable.ic_lock_silent_mode,
-            if (sounds.enabled) "Desactivar sonidos" else "Activar sonidos",
+            "Sonido",
         ) { toggleSounds() }
         // El icono se dibuja con el propio generador, sin archivos de imagen.
-        addOption(0, "Ver código de barras") { showBarcode() }.apply {
+        addOption(0, "CdBrra") { showBarcode() }.apply {
             setImageDrawable(BarcodeIcon(themeIconColor, dp(28), dp(22)))
             clearColorFilter()
         }
-        addOption(R.drawable.ic_lpn_info, "Consultar información del LPN") { showLpnInfo() }
-        addOption(android.R.drawable.ic_menu_info_details, "Calcular valorizado") { showLpnValuation() }
-        addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
-        addOption(android.R.drawable.ic_menu_delete, "Borrar descargas WMS") {
+        addOption(R.drawable.ic_lpn_info, "LpnInfo") { showLpnInfo() }
+        addOption(android.R.drawable.ic_menu_info_details, "Valor$") { showLpnValuation() }
+        addOption(R.drawable.ic_csv, "ExprtCsv") { exportCsv() }
+        addOption(android.R.drawable.ic_menu_delete, "Borrar") {
             confirmDeleteWmsDownloads()
         }
         popup.showAsDropDown(anchor)
