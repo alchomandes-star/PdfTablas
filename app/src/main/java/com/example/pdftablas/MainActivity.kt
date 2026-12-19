@@ -369,7 +369,8 @@ class MainActivity : Activity() {
         set(value) { current?.columnsFixed = value }
     private val sumCellsByColumn = mutableMapOf<String, MutableSet<CellRef>>()
     private val activeSumColumns = mutableSetOf<String>()
-    private val codeCells = mutableSetOf<CellRef>()
+    private val codeCells = mutableListOf<CellRef>()
+    private var copySelectionMode = false
     private var itemCostFetchedAt: String? = null
 
     private lateinit var root: LinearLayout
@@ -461,7 +462,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
         if (oracleVisible) hideOracle()
-        else if (codeCells.isNotEmpty()) clearCodeSelection()
+        else if (copySelectionMode) clearCodeSelection()
         else if (sumCellsByColumn.values.any { it.isNotEmpty() } || activeSumColumns.isNotEmpty()) clearSumSelection()
         else super.onBackPressed()
     }
@@ -1123,6 +1124,7 @@ class MainActivity : Activity() {
         options.addView(onlyMarkedCheck)
         options.addView(compactButton("Deshacer") { undo() })
         options.addView(compactButton("Borrar") { chooseWhatToClear() })
+        options.addView(compactButton("Copiar") { startCopySelectionMode() })
         options.addView(boxColorFilterButton(CartonBoxBand.GREEN))
         options.addView(boxColorFilterButton(CartonBoxBand.YELLOW))
         options.addView(boxColorFilterButton(CartonBoxBand.RED))
@@ -2878,65 +2880,58 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun startCodeSelection(ref: CellRef) {
+    private fun startCopySelectionMode() {
+        clearCodeSelection()
+        copySelectionMode = true
+        updateCodeSelectionButtons()
+        Toast.makeText(this, "Modo copiar: toca cualquier celda para agregarla. Puedes repetir celdas; pulsa ⧉ para copiar.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun addCopySelection(ref: CellRef) {
         val table = current ?: return
-        if (table.rows.getOrNull(ref.row)?.getOrNull(ref.column).isNullOrBlank()) {
+        val value = table.rows.getOrNull(ref.row)?.getOrNull(ref.column)
+        if (value.isNullOrBlank()) {
             Toast.makeText(this, "La celda está vacía.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (codeCells.add(ref)) {
-            sounds.play(AppSounds.Sound.TAP)
-            refreshCodeCellAppearance(ref)
-        }
-        updateCodeSelectionButtons()
-        if (codeCells.size == 1) {
-            Toast.makeText(this, "Modo copiar: toca celdas de Código, Estilo o Código Alternativo y pulsa copiar.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun toggleCodeSelection(ref: CellRef) {
-        if (ref in codeCells) {
-            codeCells.remove(ref)
-            sounds.play(AppSounds.Sound.OFF)
-        } else {
-            val value = current?.rows?.getOrNull(ref.row)?.getOrNull(ref.column)
-            if (value.isNullOrBlank()) {
-                Toast.makeText(this, "La celda está vacía.", Toast.LENGTH_SHORT).show()
-                return
-            }
-            codeCells.add(ref)
-            sounds.play(AppSounds.Sound.TAP)
-        }
+        codeCells.add(ref)
+        sounds.play(AppSounds.Sound.TAP)
         updateCodeSelectionButtons()
         refreshCodeCellAppearance(ref)
     }
 
     private fun copyCodeSelection() {
         val table = current ?: return
-        if (codeCells.isEmpty()) return
-        val values = codeCells.sortedWith(compareBy<CellRef> { it.row }.thenBy { it.column })
-            .mapNotNull { ref -> table.rows.getOrNull(ref.row)?.getOrNull(ref.column)?.takeIf(String::isNotBlank) }
+        if (codeCells.isEmpty()) {
+            Toast.makeText(this, "Selecciona al menos una celda.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val values = codeCells.mapNotNull { ref ->
+            table.rows.getOrNull(ref.row)?.getOrNull(ref.column)?.takeIf(String::isNotBlank)
+        }
         if (values.isEmpty()) {
             Toast.makeText(this, "La selección no contiene valores para copiar.", Toast.LENGTH_SHORT).show()
             return
         }
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Códigos", values.joinToString(",")))
+        clipboard.setPrimaryClip(ClipData.newPlainText("Celdas", values.joinToString(",")))
         Toast.makeText(this, "${values.size} valores copiados.", Toast.LENGTH_SHORT).show()
         clearCodeSelection()
     }
 
     private fun clearCodeSelection() {
-        val previouslySelected = codeCells.toList()
+        val previouslySelected = codeCells.distinct().toList()
         codeCells.clear()
+        copySelectionMode = false
         updateCodeSelectionButtons()
         previouslySelected.forEach(::refreshCodeCellAppearance)
     }
 
     private fun updateCodeSelectionButtons() {
-        val visible = codeCells.isNotEmpty()
-        if (::copyCodeButton.isInitialized) copyCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
-        if (::cancelCodeButton.isInitialized) cancelCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
+        if (::copyCodeButton.isInitialized) copyCodeButton.visibility =
+            if (copySelectionMode && codeCells.isNotEmpty()) View.VISIBLE else View.GONE
+        if (::cancelCodeButton.isInitialized) cancelCodeButton.visibility =
+            if (copySelectionMode) View.VISIBLE else View.GONE
     }
 
     private fun showCellBarcode(columnName: String, rawValue: String) {
@@ -3507,18 +3502,11 @@ class MainActivity : Activity() {
                 val isCodeLikeColumn = headerName.equals("Codigo", true) ||
                     headerName.equals("Estilo", true) || headerName.equals("Codigo Alternativo", true)
                 view.setOnClickListener {
-                    if (isSumColumn && headerName in activeSumColumns) toggleSumCell(ref)
+                    if (copySelectionMode) addCopySelection(ref)
+                    else if (isSumColumn && headerName in activeSumColumns) toggleSumCell(ref)
                     else if (isShortagesColumn) editShortage(ref)
-                    else if (isCodeLikeColumn) {
-                        if (codeCells.isNotEmpty()) toggleCodeSelection(ref)
-                        else showCellBarcode(headerName, value)
-                    } else confirmCell(ref)
-                }
-                if (isCodeLikeColumn) {
-                    view.setOnLongClickListener {
-                        startCodeSelection(ref)
-                        true
-                    }
+                    else if (isCodeLikeColumn) showCellBarcode(headerName, value)
+                    else confirmCell(ref)
                 }
                 if (isSumColumn) {
                     view.setOnLongClickListener {
@@ -3739,8 +3727,12 @@ class MainActivity : Activity() {
             Toast.makeText(this, "No se puede sumar el valor: $value", Toast.LENGTH_SHORT).show()
             return
         }
+        // Una sola suma múltiple activa: Precios o Nro Cajas (NC).
+        val previousCells = sumCellsByColumn.values.flatMap { it.toList() }
+        sumCellsByColumn.clear()
+        activeSumColumns.clear()
+        previousCells.distinct().forEach(::refreshSumCellAppearance)
         val cells = sumCellsByColumn.getOrPut(columnName) { mutableSetOf() }
-        cells.clear()
         cells.add(ref)
         activeSumColumns.add(columnName)
         sounds.play(AppSounds.Sound.SUM)
@@ -3794,12 +3786,11 @@ class MainActivity : Activity() {
             results += "$columnName: $totalText (${cells.size} celdas)"
         }
 
-        AlertDialog.Builder(this)
-            .setTitle("Resultado de las sumas")
-            .setMessage(results.joinToString("\n"))
-            .setNegativeButton("Seguir seleccionando", null)
-            .setPositiveButton("Terminar") { _, _ -> clearSumSelection() }
-            .show()
+        showStyledSumDialog(
+            title = if (columns.singleOrNull() == LpnValuator.PRICES_HEADER) "Suma de Precios" else "Suma de NC",
+            rows = results,
+            onFinish = { clearSumSelection() },
+        )
     }
     private fun showSumResult(columnName: String) {
         val table = current ?: return
@@ -3817,11 +3808,47 @@ class MainActivity : Activity() {
         }
         val totalText = if (columnName == LpnValuator.PRICES_HEADER) LpnValuator.formatSoles(total)
             else total.stripTrailingZeros().toPlainString()
+        showStyledSumDialog(
+            title = if (columnName == LpnValuator.PRICES_HEADER) "Suma de Precios" else "Suma de NC",
+            rows = listOf("$totalText · ${cells.size} celdas seleccionadas"),
+            onFinish = { clearSumSelection(columnName) },
+        )
+    }
+
+    private fun showStyledSumDialog(title: String, rows: List<String>, onFinish: () -> Unit) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), dp(8))
+            setBackgroundColor(themeSurfaceColor)
+        }
+        content.addView(TextView(this).apply {
+            text = "RESULTADO"
+            textSize = 11f
+            letterSpacing = 0.08f
+            setTextColor(themeMutedColor)
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        rows.forEach { line ->
+            val parts = line.split(" · ", limit = 2)
+            content.addView(TextView(this).apply {
+                text = parts.first()
+                textSize = 28f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(themeTextColor)
+                setPadding(0, dp(2), 0, dp(2))
+            })
+            if (parts.size > 1) content.addView(TextView(this).apply {
+                text = parts[1]
+                textSize = 13f
+                setTextColor(themeMutedColor)
+                setPadding(0, 0, 0, dp(10))
+            })
+        }
         AlertDialog.Builder(this)
-            .setTitle("Suma de $columnName")
-            .setMessage("Total: $totalText\nCeldas seleccionadas: ${cells.size}")
+            .setTitle(title)
+            .setView(content)
             .setNegativeButton("Seguir seleccionando", null)
-            .setPositiveButton("Terminar") { _, _ -> clearSumSelection(columnName) }
+            .setPositiveButton("Terminar") { _, _ -> onFinish() }
             .show()
     }
 
