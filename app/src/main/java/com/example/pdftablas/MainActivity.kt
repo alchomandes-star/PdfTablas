@@ -2659,10 +2659,9 @@ class MainActivity : Activity() {
             // Los filtros de marcas y faltantes son independientes y se combinan
             // mediante AND: la fila debe cumplir ambos cuando están activos.
             val rowIsMarked = markedRows?.contains(rowIndex) == true
-            // Evaluar ambos estados de marca de forma independiente; no usar
-            // prioridad entre filtros, para que se combinen con Faltantes.
-            val passesMarkFilter =
-                (!onlyMarked || rowIsMarked) && (!onlyUnmarked || !rowIsMarked)
+            val hasMarkFilter = onlyMarked || onlyUnmarked
+            val passesMarkFilter = !hasMarkFilter ||
+                    (onlyMarked && rowIsMarked) || (onlyUnmarked && !rowIsMarked)
             val shortageValue = if (shortagesColumn >= 0) {
                 table.rows[rowIndex].getOrElse(shortagesColumn) { "" }.trim()
             } else ""
@@ -2670,7 +2669,12 @@ class MainActivity : Activity() {
             val passesShortageFilter = !onlyShortages ||
                     (shortagesColumn >= 0 && (shortageNumber?.let { it > 0.0 }
                         ?: shortageValue.isNotEmpty()))
-            if (!passesMarkFilter || !passesShortageFilter) continue
+            // OR entre los criterios activos: basta con cumplir marca o faltantes.
+            val hasMarkOrShortageFilter = hasMarkFilter || onlyShortages
+            val passesMarkOrShortageFilter = !hasMarkOrShortageFilter ||
+                    (hasMarkFilter && passesMarkFilter) ||
+                    (onlyShortages && passesShortageFilter)
+            if (!passesMarkOrShortageFilter) continue
 
             if (boxesColumn >= 0 && cartonBoxesBand(
                     table.rows[rowIndex].getOrElse(boxesColumn) { "" },
