@@ -3549,6 +3549,13 @@ class MainActivity : Activity() {
         renderedStartIndex = start
         renderedRowsCount = 0
 
+        // Preparar las selecciones una sola vez por ventana, no por cada celda.
+        val selectedSumCells = sumCellsByColumn.values
+            .asSequence()
+            .flatMap { it.asSequence() }
+            .toHashSet()
+        val selectedCodeCells = codeCells.toHashSet()
+
         for (visibleRow in start until end) {
             val rowIndex = rowsPendingRender[visibleRow]
             val row = LinearLayout(this).apply {
@@ -3558,8 +3565,8 @@ class MainActivity : Activity() {
             table.rows[rowIndex].forEachIndexed { column, value ->
                 val ref = CellRef(rowIndex, column)
                 val isPainted = ref in table.painted
-                val isSumCell = sumCellsByColumn.values.any { ref in it }
-                val isCodeCell = ref in codeCells
+                val isSumCell = ref in selectedSumCells
+                val isCodeCell = ref in selectedCodeCells
                 val fill = when {
                     isSumCell || isCodeCell -> themed(Color.rgb(189, 221, 255), Color.rgb(44, 80, 115))
                     isPainted -> themed(PAINTED_BG, Color.rgb(113, 69, 33))
