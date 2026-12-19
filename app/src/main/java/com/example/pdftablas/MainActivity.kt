@@ -370,7 +370,6 @@ class MainActivity : Activity() {
     private val sumCells = mutableSetOf<CellRef>()
     private var sumSelectionActive = false
     private val codeCells = mutableSetOf<CellRef>()
-    private var codeSelectionColumnName = ""
     private var sumColumnName = "Nro Cajas"
     private var itemCostFetchedAt: String? = null
 
@@ -2874,25 +2873,23 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun startCodeSelection(ref: CellRef, columnName: String) {
+    private fun startCodeSelection(ref: CellRef) {
         val table = current ?: return
         if (table.rows.getOrNull(ref.row)?.getOrNull(ref.column).isNullOrBlank()) {
             Toast.makeText(this, "La celda está vacía.", Toast.LENGTH_SHORT).show()
             return
         }
-        codeCells.clear()
-        codeSelectionColumnName = columnName
-        codeCells.add(ref)
+        if (codeCells.add(ref)) {
+            sounds.play(AppSounds.Sound.TAP)
+            refreshCodeCellAppearance(ref)
+        }
         updateCodeSelectionButtons()
-        refreshCodeCellAppearance(ref)
-        Toast.makeText(this, "Modo copiar: toca otras celdas de $columnName y pulsa copiar.", Toast.LENGTH_SHORT).show()
+        if (codeCells.size == 1) {
+            Toast.makeText(this, "Modo copiar: toca celdas de Código, Estilo o Código Alternativo y pulsa copiar.", Toast.LENGTH_SHORT).show()
+        }
     }
 
-    private fun toggleCodeSelection(ref: CellRef, columnName: String) {
-        if (codeCells.isEmpty() || codeSelectionColumnName != columnName) {
-            startCodeSelection(ref, columnName)
-            return
-        }
+    private fun toggleCodeSelection(ref: CellRef) {
         if (ref in codeCells) {
             codeCells.remove(ref)
             sounds.play(AppSounds.Sound.OFF)
@@ -2905,40 +2902,8 @@ class MainActivity : Activity() {
             codeCells.add(ref)
             sounds.play(AppSounds.Sound.TAP)
         }
-        if (codeCells.isEmpty()) {
-            codeSelectionColumnName = ""
-            updateCodeSelectionButtons()
-        }
-        refreshCodeCellAppearance(ref)
-    }
-
-    private fun copyCodeSelection() {
-        val table = current ?: return
-        if (codeCells.isEmpty()) return
-        val values = codeCells.sortedWith(compareBy<CellRef> { it.row }.thenBy { it.column })
-            .mapNotNull { ref -> table.rows.getOrNull(ref.row)?.getOrNull(ref.column)?.takeIf(String::isNotBlank) }
-        if (values.isEmpty()) {
-            Toast.makeText(this, "La selección no contiene valores para copiar.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(codeSelectionColumnName, values.joinToString(",")))
-        Toast.makeText(this, "${values.size} valores copiados.", Toast.LENGTH_SHORT).show()
-        clearCodeSelection()
-    }
-
-    private fun clearCodeSelection() {
-        val previouslySelected = codeCells.toList()
-        codeCells.clear()
-        codeSelectionColumnName = ""
         updateCodeSelectionButtons()
-        previouslySelected.forEach(::refreshCodeCellAppearance)
-    }
-
-    private fun updateCodeSelectionButtons() {
-        val visible = codeCells.isNotEmpty()
-        if (::copyCodeButton.isInitialized) copyCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
-        if (::cancelCodeButton.isInitialized) cancelCodeButton.visibility = if (visible) View.VISIBLE else View.GONE
+        refreshCodeCellAppearance(ref)
     }
 
     private fun showCellBarcode(columnName: String, rawValue: String) {
@@ -3240,7 +3205,6 @@ class MainActivity : Activity() {
         sounds.play(AppSounds.Sound.TAP)
         saveCurrentScrollPosition()
         codeCells.clear()
-        codeSelectionColumnName = ""
         updateCodeSelectionButtons()
         selectedIndex = index
         updateLpnInfoPriority()
@@ -3512,12 +3476,14 @@ class MainActivity : Activity() {
                 view.setOnClickListener {
                     if (sumSelectionActive && isSumColumn && headerName == sumColumnName) toggleSumCell(ref)
                     else if (isShortagesColumn) editShortage(ref)
-                    else if (isCodeLikeColumn) toggleCodeSelection(ref, headerName)
-                    else confirmCell(ref)
+                    else if (isCodeLikeColumn) {
+                        if (codeCells.isNotEmpty()) toggleCodeSelection(ref)
+                        else showCellBarcode(headerName, value)
+                    } else confirmCell(ref)
                 }
                 if (isCodeLikeColumn) {
                     view.setOnLongClickListener {
-                        showCellBarcode(headerName, value)
+                        startCodeSelection(ref)
                         true
                     }
                 }
