@@ -580,6 +580,7 @@ class MainActivity : Activity() {
             clearColorFilter()
         }
         addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
+        addOption(android.R.drawable.ic_menu_info_details, "Valorizado") { showLpnValuation() }
         addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
         addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
             confirmDeleteWmsDownloads()
@@ -1122,7 +1123,6 @@ class MainActivity : Activity() {
         options.addView(onlyMarkedCheck)
         options.addView(compactButton("Deshacer") { undo() })
         options.addView(compactButton("Borrar") { chooseWhatToClear() })
-        options.addView(compactButton("Valorizado") { showLpnValuation() })
         options.addView(boxColorFilterButton(CartonBoxBand.GREEN))
         options.addView(boxColorFilterButton(CartonBoxBand.YELLOW))
         options.addView(boxColorFilterButton(CartonBoxBand.RED))
@@ -1217,7 +1217,7 @@ class MainActivity : Activity() {
         sumButton = compactButton("+") { handleSumButton() }.apply {
             textSize = 14f
             minimumHeight = 0
-            contentDescription = "Sumar celdas de Nro Cajas"
+            contentDescription = "Consultar suma de Precios o Nro Cajas seleccionados"
             visibility = View.GONE
         }
         statusRow.addView(sumButton, LinearLayout.LayoutParams(dp(36), if (isTablet) dp(40) else dp(28)))
@@ -4139,6 +4139,15 @@ class MainActivity : Activity() {
             textSize = 13f
             setPadding(0, dp(12), 0, 0)
         })
+        val tableControlButton = button("Control de tabla") {
+            // La acción se conecta al diálogo después de mostrarlo.
+        }.apply {
+            setOnClickListener { }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44),
+            ).apply { topMargin = dp(12) }
+        }
+        content.addView(tableControlButton)
         val scroll = ScrollView(this).apply { addView(content) }
         val lpn = table.cartonNumber ?: table.name
         AlertDialog.Builder(this)
@@ -4149,10 +4158,9 @@ class MainActivity : Activity() {
                 LpnValuator.uniqueCodes(table).forEach { itemCostCache.remove(it) }
                 showLpnValuation()
             }
-            .setNegativeButton("Control de tabla", null)
             .show()
             .also { dialog ->
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                tableControlButton.setOnClickListener {
                     dialog.dismiss()
                     showTableChecks()
                 }
