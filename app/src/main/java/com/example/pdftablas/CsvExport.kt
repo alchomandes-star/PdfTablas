@@ -38,7 +38,7 @@ internal object CsvExport {
             val isPartial = reportedTotal?.trim()?.endsWith("*") == true
             val isWholeTable = selectedRows.size == table.rows.size &&
                 selectedRows.toSet() == table.rows.indices.toSet()
-            val total = if (isWholeTable) reportedTotal else null
+            val total = (if (isWholeTable) reportedTotal else null)
                 ?: calculateTotal(selectedRows.mapNotNull { table.rows[it].getOrNull(pricesColumn) })
             if (!total.isNullOrBlank()) {
                 val totalRow = MutableList(table.headers.size) { "" }
