@@ -83,6 +83,7 @@ internal data class PdfTable(
         rows[row] = rows[row].toMutableList().apply { set(column, value) }
         normalizedRowsCache = null
         columnValueCache = null
+        dataVersion++
     }
 }
 
