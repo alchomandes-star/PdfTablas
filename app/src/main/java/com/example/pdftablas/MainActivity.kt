@@ -3803,7 +3803,7 @@ class MainActivity : Activity() {
             else total.stripTrailingZeros().toPlainString()
         AlertDialog.Builder(this)
             .setTitle("Suma de $columnName")
-            .setMessage("Total: $totalText\\nCeldas seleccionadas: ${cells.size}")
+            .setMessage("Total: $totalText\nCeldas seleccionadas: ${cells.size}")
             .setNegativeButton("Seguir seleccionando", null)
             .setPositiveButton("Terminar") { _, _ -> clearSumSelection(columnName) }
             .show()
