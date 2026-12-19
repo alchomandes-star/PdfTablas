@@ -542,7 +542,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Menú desplegable de solo iconos: abrir archivo, tema y borrar descargas. */
+    /** Menú desplegable con iconos y una descripción breve de cada acción. */
     private fun showOptionsMenu(anchor: View) {
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -553,37 +553,55 @@ class MainActivity : Activity() {
             menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true,
         )
         popup.elevation = dp(8).toFloat()
-        fun addOption(icon: Int, description: String, action: () -> Unit) {
-            menu.addView(ImageButton(this).apply {
-                if (icon != 0) setImageResource(icon)
-                setColorFilter(themeIconColor)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                setBackgroundColor(Color.TRANSPARENT)
+        fun addOption(icon: Int, description: String, action: () -> Unit): ImageView {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(8), 0, dp(16), 0)
+                setBackgroundResource(android.R.drawable.list_selector_background)
                 contentDescription = description
                 setOnClickListener {
                     popup.dismiss()
                     action()
                 }
-            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            }
+            val image = ImageView(this).apply {
+                if (icon != 0) setImageResource(icon)
+                setColorFilter(themeIconColor)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                contentDescription = null
+            }
+            row.addView(image, LinearLayout.LayoutParams(dp(32), dp(44)))
+            row.addView(TextView(this).apply {
+                text = description
+                textSize = 14f
+                setTextColor(themeTextColor)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
+            menu.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44),
+            ))
+            return image
         }
-        addOption(R.drawable.ic_folder_open, "Abrir archivo") { openFiles() }
-        addOption(R.drawable.ic_theme, "Temas") { showThemeDialog() }
+        addOption(R.drawable.ic_folder_open, "Abrir PDF o archivo") { openFiles() }
+        addOption(R.drawable.ic_theme, "Cambiar tema") { showThemeDialog() }
         addOption(
             if (sounds.enabled) android.R.drawable.ic_lock_silent_mode_off
             else android.R.drawable.ic_lock_silent_mode,
             if (sounds.enabled) "Desactivar sonidos" else "Activar sonidos",
         ) { toggleSounds() }
-        addOption(0, "Código de barras del LPN") { showBarcode() }
         // El icono se dibuja con el propio generador, sin archivos de imagen.
-        (menu.getChildAt(menu.childCount - 1) as ImageButton).apply {
+        addOption(0, "Ver código de barras") { showBarcode() }.apply {
             setImageDrawable(BarcodeIcon(themeIconColor, dp(28), dp(22)))
             clearColorFilter()
         }
-        addOption(R.drawable.ic_lpn_info, "Información del LPN") { showLpnInfo() }
-        addOption(android.R.drawable.ic_menu_info_details, "Valorizado") { showLpnValuation() }
+        addOption(R.drawable.ic_lpn_info, "Consultar información del LPN") { showLpnInfo() }
+        addOption(android.R.drawable.ic_menu_info_details, "Calcular valorizado") { showLpnValuation() }
         addOption(R.drawable.ic_csv, "Exportar tabla a CSV") { exportCsv() }
-        addOption(android.R.drawable.ic_menu_delete, "Borrar descargas de WMS") {
+        addOption(android.R.drawable.ic_menu_delete, "Borrar descargas WMS") {
             confirmDeleteWmsDownloads()
         }
         popup.showAsDropDown(anchor)
@@ -926,25 +944,15 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(44), dp(40)))
             topBar.addView(View(this), LinearLayout.LayoutParams(dp(8), dp(36)))
         }
-        topBar.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(this@MainActivity).apply {
-                text = "Opciones"
-                textSize = 11f
-                setTextColor(themeTextColor)
-                gravity = Gravity.CENTER_VERTICAL
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
-            addView(ImageButton(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_options)
-                setColorFilter(themeIconColor)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(6), dp(6), dp(6), dp(6))
-                setBackgroundColor(Color.TRANSPARENT)
-                contentDescription = "Más opciones"
-                setOnClickListener { showOptionsMenu(this) }
-            }, LinearLayout.LayoutParams(dp(36), dp(36)))
-        })
+        topBar.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_options)
+            setColorFilter(themeIconColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Más opciones"
+            setOnClickListener { showOptionsMenu(this) }
+        }, LinearLayout.LayoutParams(dp(40), dp(36)))
         root.addView(topBar)
 
         tableTabsScroll = HorizontalScrollView(this).apply {
@@ -1000,19 +1008,11 @@ class MainActivity : Activity() {
             dp(34), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL,
         ))
         searchRow.addView(searchField, weighted())
-        searchRow.addView(TextView(this).apply {
-            text = "Columnas"
-            textSize = 10f
-            setTextColor(themeMutedColor)
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(3), 0, 0, 0)
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         searchSettingsButton = ImageButton(this).apply {
             setImageResource(android.R.drawable.ic_menu_manage)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(6), dp(6), dp(6), dp(6))
             setBackgroundColor(Color.TRANSPARENT)
-            contentDescription = "Configurar columnas de búsqueda"
             setOnClickListener { chooseSearchColumns() }
         }
         searchRow.addView(searchSettingsButton, LinearLayout.LayoutParams(dp(32), dp(40)))
